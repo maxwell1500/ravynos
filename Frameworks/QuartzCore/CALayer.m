@@ -18,7 +18,7 @@ NSString * const kCAFilterTrilinear=@"trilinear";
  * view trees holds a dead pointer.  Track recently freed layers and
  * contexts: every site that messages them checks the ring first, so the
  * stale reference is named instead of faulting. */
-#define RAVYN_FREED_RING 256
+#define RAVYN_FREED_RING 16384
 static void *ravyn_freed_ring[RAVYN_FREED_RING];
 static int ravyn_freed_index;
 
@@ -105,6 +105,21 @@ int ravyn_is_freed(void *object) {
     _c = nil;                                            \
    }                                                     \
    _c;                                                   \
+})
+
+/* NSView registers itself in the ring when it dies, so a layer that still
+ * reaches its view through the context can name the stale pointer instead of
+ * messaging the recycled block (the crash read an isa out of string bytes). */
+#define RAVYN_LIVE_VIEW(v) ({                           \
+   id _v = (v);                                         \
+   if (_v != nil && ravyn_is_freed((void *)_v)) {       \
+    static int _w;                                      \
+    if (_w++ < 8)                                       \
+     fprintf(stderr, "[CALAYER] stale view %p skipped\n", \
+         (void *)_v);                                   \
+    _v = nil;                                           \
+   }                                                    \
+   _v;                                                  \
 })
 
 @implementation CALayer
@@ -361,6 +376,15 @@ extern unsigned char _CFIsObjCType(const void *cf);
    if(value==_contents)
     return;
 
+   {
+    static int logged;
+
+    if (logged++ < 24)
+     fprintf(stderr, "[CALAYER] setContents layer=%p old=%p kind=%d new=%p objc=%d cf=%d\n",
+         (void *)self, (void *)_contents, (int)_contentsKind, (void *)value,
+         value != nil ? (int)_CFIsObjCType((const void *)value) : -1,
+         value != nil ? (int)_CFIsCFInstance((const void *)value) : -1);
+   }
    if(_contentsKind==1)
     [_contents release];
    else if(_contentsKind==2)
@@ -378,17 +402,21 @@ extern unsigned char _CFIsObjCType(const void *cf);
     _contentsKind=3;
    }
    _contents=value;
-  CALayerContext *viewContext=RAVYN_LIVE_CONTEXT(_context);
-  if(viewContext!=nil){
-   id view=[viewContext valueForKey:@"view"];
-   if(view != nil)
-    [view setNeedsDisplay:YES];
+  /* Clearing contents is what -dealloc does, and a layer on its way out must
+   * not ask anyone to repaint: the view it would reach is already leaving
+   * the tree (Firefox crashed here messaging a recycled block, reached from
+   * -[NSArray_concrete dealloc] releasing sublayers). */
+  if(value == nil)
+   return;
+  {
+   CALayerContext *viewContext=RAVYN_LIVE_CONTEXT(_context);
+
+   if(viewContext!=nil){
+    id view=RAVYN_LIVE_VIEW([viewContext valueForKey:@"view"]);
+    if(view != nil)
+     [view setNeedsDisplay:YES];
+   }
   }
-  /* WebRender hands Firefox a new IOSurfaceRef (or mutates the existing one)
-   * per frame. The hosting view flag alone is not enough: sublayers of a
-   * layer-hosting tree carry their own _needsDisplay, and AppKit's paint
-   * path (_renderLayer: in NSView.m) consults it per layer before drawing.
-   * Mark the whole subtree dirty on every contents swap. */
   [self setNeedsDisplay];
   [self _setNeedsDisplayOfSublayers];
 }
@@ -469,6 +497,17 @@ extern unsigned char _CFIsObjCType(const void *cf);
    [_animations release];
    [_minificationFilter release];
    [_magnificationFilter release];
+   {
+    static int logged;
+
+    if (logged++ < 24)
+     fprintf(stderr, "[CALAYER] dealloc %p contents=%p kind=%d objc=%d cf=%d "
+         "ctx=%p ctxstale=%d\n",
+         (void *)self, (void *)_contents, (int)_contentsKind,
+         _contents != nil ? (int)_CFIsObjCType((const void *)_contents) : -1,
+         _contents != nil ? (int)_CFIsCFInstance((const void *)_contents) : -1,
+         (void *)_context, _context != nil ? ravyn_is_freed((void *)_context) : -1);
+   }
    [self setContents:nil];
    if (_contentsGravity != nil) {
     static int logged;
@@ -498,7 +537,7 @@ extern unsigned char _CFIsObjCType(const void *cf);
    [self setSublayers:[_sublayers arrayByAddingObject:layer]];
    [layer _setContext:_context];
    { CALayerContext *ctx=RAVYN_LIVE_CONTEXT(_context);
-     [[ctx valueForKey:@"view"] setNeedsDisplay:YES]; }
+     [RAVYN_LIVE_VIEW([ctx valueForKey:@"view"]) setNeedsDisplay:YES]; }
 }
 
 -(void)replaceSublayer:(CALayer *)layer with:(CALayer *)other {
@@ -555,7 +594,7 @@ extern unsigned char _CFIsObjCType(const void *cf);
    _needsDisplay=YES;
    CALayerContext *viewContext=RAVYN_LIVE_CONTEXT(_context);
    if(viewContext!=nil){
-    id view=[viewContext valueForKey:@"view"];
+    id view=RAVYN_LIVE_VIEW([viewContext valueForKey:@"view"]);
     if(view != nil)
      [view setNeedsDisplay:YES];
    }
@@ -565,7 +604,7 @@ extern unsigned char _CFIsObjCType(const void *cf);
    _needsDisplay=YES;
    CALayerContext *viewContext=RAVYN_LIVE_CONTEXT(_context);
    if(viewContext!=nil){
-    id view=[viewContext valueForKey:@"view"];
+    id view=RAVYN_LIVE_VIEW([viewContext valueForKey:@"view"]);
     if(view != nil)
      [view setNeedsDisplay:YES];
    }

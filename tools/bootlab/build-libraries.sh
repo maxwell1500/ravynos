@@ -1131,9 +1131,14 @@ elif [ "${1:-}" = "--kexts" ]; then
         # subcode 0xb).  Bisected 2026-10-30: min, +hfs, +IOStorageFamily and
         # +IOHIDFamily all reach the desktop; +IOStorageFamily+RavynAHCIPort
         # does not.  Stage either only once the kernel driver is retired.
+        # IntelE1000 belongs here: mkimage.py ships the kext bundle into every
+        # image, and a prelink built without it leaves en0 unattached, so the
+        # guest boots with no route at all ("SIOCSIFADDR: Device not
+        # configured", then "tcp: connect: Network is unreachable" in the
+        # compat fixture) while the image still looks complete.
         KEXT_DIRS=(IOACPIFamily AppleAPIC IOPCIFamily AppleI386PCI IOStorageFamily \
                    IOUSBFamily RavynXHCIPort IOHIDFamily IOGraphics \
-                   AppleFileSystemDriver hfs)
+                   AppleFileSystemDriver hfs IntelE1000)
         # corecrypto and pthread are not in the default set: neither builds
         # yet (pthread needs kern/smp.h, corecrypto fails in sha256.cc) and
         # nothing else declares a dependency on them.  Name them explicitly to

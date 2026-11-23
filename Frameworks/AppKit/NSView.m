@@ -305,6 +305,13 @@ static BOOL NSViewLayersEnabled=YES;
    
    [_layerContext invalidate];
    [_layerContext release];
+   /* Any layer still holding this context looks its view up by KVC; name the
+    * stale pointer rather than messaging it. */
+   {
+    extern void ravyn_note_freed(void *object);
+
+    ravyn_note_freed(self);
+   }
 
    [super dealloc];
 }

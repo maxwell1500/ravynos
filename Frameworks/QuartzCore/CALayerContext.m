@@ -83,6 +83,13 @@ extern void ravyn_note_freed(void *object);
 }
 
 -(void)invalidate {
+   /* The view is held unretained and every layer in the tree reaches it
+    * through -valueForKey:@"view" to request a repaint.  NSView calls this
+    * while tearing its layer tree down, before the view dies; leaving the
+    * pointer in place made -[CALayer setContents:nil] message a freed view
+    * (Firefox crashed reading the recycled block's text as an isa, from
+    * -[NSArray_concrete dealloc] releasing sublayers). */
+   _view=nil;
 }
 
 #if defined(__linux__)

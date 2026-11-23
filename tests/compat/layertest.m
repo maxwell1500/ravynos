@@ -284,6 +284,18 @@ int main(int argc, char **argv) {
                                                         defer:NO];
         printf("LAYER-STAGE window\n");
         [win setTitle:@"layertest"];
+        /* The fixture samples the scanout at this window's rect, and the
+         * harness runs it while Firefox is loading a page over the same
+         * pixels: at the normal level the browser is in front and the sample
+         * is its page, not the tile.  Both windows float above it.
+         *
+         * The literal is kCGFloatingWindowLevelKey, not NSFloatingWindowLevel:
+         * fixtures build with the host's SDK headers, where that constant is
+         * 3 (macOS numbering), while ravynOS's AppKit maps window levels to
+         * CG *keys* and 3 is the backstop-menu level -- the window went
+         * behind the desktop and not one tile pixel reached the scanout
+         * (measured: [WS] MODIFY ... level=3, tile_pixels=0 control_pixels=0). */
+        [win setLevel:5];
 
         NSView *content = [win contentView];
         printf("LAYER-STAGE wantsLayer\n");
@@ -328,6 +340,7 @@ int main(int argc, char **argv) {
                                                       backing:NSBackingStoreBuffered
                                                         defer:NO];
         [cwin setTitle:@"layertest-control"];
+        [cwin setLevel:5];   /* see the note above the first window */
         [cwin setContentView:[[ControlView alloc] initWithFrame:
                               NSMakeRect(0, 0, CTRL_W, CTRL_H) tile:tile]];
         [cwin orderFront:nil];
