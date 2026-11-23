@@ -74,6 +74,7 @@ typedef enum {
 - (NSString *)copyGlyphNameForGlyph:(O2Glyph)glyph;
 
 - (NSCharacterSet *)coveredCharacterSet;
+- (BOOL)coversCharacter:(unichar)c;
 
 - (float)nativeSizeForSize:(float)size;
 

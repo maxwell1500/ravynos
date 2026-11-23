@@ -10,6 +10,8 @@ THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR IMPLI
 #import <AppKit/NSMutableAttributedString.h>
 #import <AppKit/NSFontManager.h>
 #import <AppKit/NSFont.h>
+/* 1 covers, 0 does not, -1 unknown (Frameworks/AppKit/O2Font_FT.m). */
+extern int O2FontNameCoverage(NSString *name, unichar c);
 
 @implementation NSMutableAttributedString(NSMutableAttributedString_AppKit)
 
@@ -24,6 +26,13 @@ THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR IMPLI
     NSFont *substitute = nil;
     for (NSString *name in fontnameList) {
         
+        /* Only faces fontconfig says cover the character are worth opening.
+         * An unknown name is treated as "no": resolving it would mean loading
+         * the face (FT_New_Face plus a coverage sweep) for one candidate out
+         * of 161, which is how a single digit used to cost 30 s. */
+        if(O2FontNameCoverage(name, c) != 1)
+            continue;
+
         NSCharacterSet *fontCharSet = [sNameToCharacterSetCache objectForKey:name];
         if (fontCharSet == nil) {
             NSFont *fontCandidate = [[NSFontManager sharedFontManager] convertFont:font toFace:name];
@@ -49,6 +58,20 @@ THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR IMPLI
 }
 
 -(NSFont *)_bestFontForCharacter:(unichar)c userFont:(NSFont *)font {
+    /* The walk below scans every installed face for a character no font
+     * claims.  It ran once per measured string, so one unsupported glyph in a
+     * label cost tens of seconds on every repaint; the answer cannot change
+     * for a given character, so remember it. */
+    static NSMutableDictionary *sCharToSubstitute = nil;
+    NSNumber *key = [NSNumber numberWithUnsignedInt:(unsigned)c];
+    id cached;
+
+    if (sCharToSubstitute == nil)
+        sCharToSubstitute = [[NSMutableDictionary alloc] init];
+    cached = [sCharToSubstitute objectForKey:key];
+    if (cached != nil)
+        return (cached == [NSNull null]) ? nil : (NSFont *)cached;
+
     // We first try a limited list of good known candidates - if that fails, then we'll try all of
     // the other fonts
     NSArray *list = [NSFont preferredFontNames];
@@ -61,7 +84,9 @@ THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR IMPLI
         }
         bestFont = [self _bestFontForCharacter:c userFont:font usingFontNames:sAllFonts];
     }
-    
+
+    [sCharToSubstitute setObject:(bestFont ? (id)bestFont : (id)[NSNull null]) forKey:key];
+
     return bestFont;
 }
 
@@ -84,7 +109,6 @@ THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR IMPLI
             font = NSFontAttributeInDictionary(nil);
         }
         if (font) {
-            NSCharacterSet      *fontCharSet = nil;
             NSRange testRange = NSIntersectionRange(range, effectiveRange);
             unichar *chars = malloc(sizeof(unichar)*testRange.length);
             if (chars) {
@@ -93,10 +117,7 @@ THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR IMPLI
                     unichar charToTest = chars[i];
                     // No need to process blanks
                     if ([blankChars characterIsMember:charToTest] == NO && [controlChars characterIsMember:charToTest] == NO) {
-                        if (fontCharSet == nil) {
-                            fontCharSet = [font coveredCharacterSet];
-                        }
-                        if ([fontCharSet characterIsMember:charToTest] == NO) {
+                        if ([font coversCharacter:charToTest] == NO) {
                             NSFont *substitute = [self _bestFontForCharacter:charToTest userFont:font];
                             if (substitute) {
                                 [self addAttribute:NSFontAttributeName value:substitute range:NSMakeRange(i+testRange.location, 1)];

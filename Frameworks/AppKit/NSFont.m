@@ -463,6 +463,13 @@ static NSLock *_cacheLock=nil;
    return O2FontGetCoveredCharacterSet(_cgFont);
 }
 
+/* Exact and allocation-free: FT_Get_Char_Index on the face behind _cgFont.
+ * Asking for a whole character set first is what made substitution cost
+ * seconds per character. */
+-(BOOL)coversCharacter:(unichar)c {
+   return _cgFont != nil ? [_cgFont coversCharacter:c] : NO;
+}
+
 -(NSStringEncoding)mostCompatibleStringEncoding {
    return _encoding;
 }

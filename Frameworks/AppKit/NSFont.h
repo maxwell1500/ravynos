@@ -86,6 +86,7 @@ typedef enum {
 - (NSAffineTransform *)textTransform;
 - (NSFontRenderingMode)renderingMode;
 - (NSCharacterSet *)coveredCharacterSet;
+- (BOOL)coversCharacter:(unichar)c;
 - (NSStringEncoding)mostCompatibleStringEncoding;
 - (NSString *)familyName;
 - (NSString *)displayName;

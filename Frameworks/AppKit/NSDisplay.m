@@ -204,7 +204,16 @@ extern kern_return_t _windowServerRPC(void *data, size_t len, void *replyBuf, in
    NSEvent *result=nil;
 
    @synchronized(_eventQueue) {
-    while(result==nil && [_eventQueue count]>0) {
+    /* Parking moves a non-matching event to the tail, so an unbounded loop
+     * wraps the queue forever whenever nothing in it matches the mask -- a
+     * tracking loop waiting for its mouse-up while only key events are
+     * queued. That spin never returns, so the caller never reaches the
+     * poll/drain that would deliver the awaited event: measured on a title
+     * bar drag, the queue sat at q=25 while Command-N sat unanswered and the
+     * mouse-up stayed in the pipe. One pass over the queue is the answer. */
+    NSUInteger parked = 0;
+    NSUInteger parkedLimit = [_eventQueue count];
+    while(result==nil && [_eventQueue count]>0 && parked < parkedLimit) {
         NSEvent *check=[_eventQueue objectAtIndex:0];
         NSEventType headType=[check type];
         if((headType==NSMouseMoved || headType==NSLeftMouseDragged || headType==NSRightMouseDragged) && [_eventQueue count]>1){
@@ -215,6 +224,7 @@ extern kern_return_t _windowServerRPC(void *data, size_t len, void *replyBuf, in
     if(!(NSEventMaskFromType([check type])&mask)) {
          /* Menu tracking calls with a narrow mask; parking (not dropping)
           * non-matching events preserves button-up/flags/key-up/wheel. */
+         ++parked;
          [_eventQueue removeObjectAtIndex:0];
          [_eventQueue addObject:check];
          if([_eventQueue count] > 1024) [_eventQueue removeObjectAtIndex:0];

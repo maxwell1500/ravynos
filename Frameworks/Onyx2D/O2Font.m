@@ -72,6 +72,10 @@ static NSArray *_preferredFontNames = nil;
     return _coveredCharSet;
 }
 
+-(BOOL)coversCharacter:(unichar)c {
+   return NO;
+}
+
 // Font name mapping : platform specific font class may override
 // these methods in a category O2Font(<platformname>) if some
 // mapping is needed between the font postscript names and the
