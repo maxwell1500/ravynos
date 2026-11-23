@@ -64,8 +64,13 @@ compile_with(start_cmd,
 compile_with(init_cmd,
              os.path.join(SRC, "osfmk/i386/i386_init.c"),
              os.path.join(osfmk_dev, "i386_init.o"))
-# (vm_fault.c intentionally NOT recompiled: the proven build cloned the
-#  command but never ran it; its object stays as the full build made it.)
+# vm_fault.c carries the text-corruption report, which now also prints the
+# faulting address (naming the image/text page a stray store hit).  It used
+# to be skipped -- the object stayed as the full build made it -- so an edit
+# here silently produced an unchanged kernel; the json clone is valid now.
+compile_with(init_cmd,
+             os.path.join(SRC, "osfmk/vm/vm_fault.c"),
+             os.path.join(osfmk_dev, "vm_fault.o"))
 for rel in ["osfmk/i386/tsc.c", "osfmk/kern/startup.c", "osfmk/kern/telemetry.c",
             "osfmk/kern/zalloc.c", "osfmk/kern/bsd_kern.c",
             "osfmk/kern/kalloc.c", "osfmk/kern/sched_prim.c", "osfmk/kern/smr.c",

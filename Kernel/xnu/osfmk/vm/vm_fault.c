@@ -8321,6 +8321,8 @@ vmtc_text_page_diagnose_setup(
  * Diagnose the text page by comparing its contents with
  * the one we've previously saved.
  */
+static int vm_fault_debug_first_diff_printed = 0;
+
 static void
 vmtc_text_page_diagnose(
 	vm_map_offset_t code_addr,
@@ -8349,6 +8351,18 @@ vmtc_text_page_diagnose(
 	for (; count-- > 0; ++new, ++old) {
 		if (*new == *old) {
 			continue;
+		}
+
+		/* Name the first stomped word: its offset in the page and the
+		 * before/after values tell which field a stray store hit
+		 * (e.g. a class's rw-data pointer slot vs. literal code). */
+		if (diff_count == 0 && vm_fault_debug_first_diff_printed++ < 4) {
+			printf("Text page corruption: pid %d addr %#llx "
+			    "diff at page+%#lx: %#llx -> %#llx\n",
+			    proc_selfpid(), (unsigned long long)code_addr,
+			    (unsigned long)((uintptr_t)old -
+			    (uintptr_t)old_code_buffer) * sizeof(uint64_t),
+			    (unsigned long long)*old, (unsigned long long)*new);
 		}
 
 		/*
@@ -8686,7 +8700,11 @@ revalidate_text_page(task_t task, vm_map_offset_t code_addr)
 		    KDBG_TRIAGE_EVENTID(KDBG_TRIAGE_SUBSYS_VM, KDBG_TRIAGE_RESERVED, KDBG_TRIAGE_VM_TEXT_CORRUPTION),
 		    0 /* arg */);
 		CA_EVENT_SEND(ca_event);
-		printf("Text page corruption detected for pid %d\n", proc_selfpid());
+		printf("Text page corruption detected for pid %d addr %#llx "
+		    "diag=%s diffbytes=%u\n",
+		    proc_selfpid(), (unsigned long long)code_addr,
+		    diagnose_buffer == NULL ? "none" : "ran",
+		    (unsigned)event->vmtc_num_byte);
 		++vmtc_total;
 		return KERN_FAILURE; /* failure means we definitely found a corrupt page */
 	}

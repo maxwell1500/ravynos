@@ -2600,6 +2600,59 @@ task_deliver_crash_notification(
 					printf("\n");
 				}
 			}
+			/*
+			 * ravynOS: raw stack words from rsp.  The frame walker
+			 * cannot follow stock Apple binaries (every thread came
+			 * back with the same frame list), but return addresses
+			 * sit on the stack, so dumping them here makes the
+			 * caller chain symbolizable offline against the images
+			 * the same CORPSE names.
+			 */
+			if (th_iter->thread_id == corpse->crashed_thread_id) {
+				uint64_t words[32];
+				vm_map_t cm = get_task_map(corpse);
+				int wi;
+
+				if (copyinmap(cm, (vm_map_offset_t)ss->isf.rsp,
+				    words, sizeof(words)) == 0) {
+					printf("CORPSE:   stack@rsp:");
+					for (wi = 0; wi < 32; wi++)
+						printf(" %llx",
+						    (unsigned long long)words[wi]);
+					printf("\n");
+					/*
+					 * Return addresses are the words that fall
+					 * in executable mappings; naming each one
+					 * (image + offset) turns the dump into a
+					 * caller chain without a working unwinder.
+					 */
+					{
+						int named = 0;
+						for (wi = 0; wi < 32 && named < 10;
+						    wi++) {
+							char spath[256];
+							vm_map_offset_t w0, w1;
+							int wprot;
+
+							w0 = corpse_vma(cm, (vm_map_offset_t)words[wi]);
+							w1 = corpse_vma_end(cm, (vm_map_offset_t)words[wi]);
+							wprot = corpse_vma_prot(cm, (vm_map_offset_t)words[wi]);
+							if (w0 == 0 || w1 <= w0 ||
+							    !(wprot & 0x4) ||
+							    (wprot & 0x2))
+								continue;
+							corpse_vma_path(cm,
+							    (vm_map_offset_t)words[wi],
+							    spath, sizeof(spath));
+							printf("CORPSE:   kw[%d] %s+0x%llx\n",
+							    wi, spath,
+							    (unsigned long long)
+							    ((uint64_t)words[wi] - (uint64_t)w0));
+							named++;
+						}
+					}
+				}
+			}
 			printf("CORPSE:   regs rdi 0x%016llx rsi 0x%016llx rdx 0x%016llx rcx 0x%016llx rax 0x%016llx rbx 0x%016llx r8 0x%016llx r9 0x%016llx r10 0x%016llx r11 0x%016llx\n",
 			    (unsigned long long)ss->rdi,
 			    (unsigned long long)ss->rsi,
@@ -2755,11 +2808,17 @@ task_deliver_crash_notification(
 			 */
 			vm_map_t corpse_map = get_task_map(corpse);
 			if (corpse_map != NULL) {
-				printf("CORPSE:   ripvma 0x%016llx-0x%016llx prot %d objsize 0x%llx\n",
+				char rippath[256];
+
+				corpse_vma_path(corpse_map,
+				    (vm_map_offset_t)ss->isf.rip,
+				    rippath, sizeof(rippath));
+				printf("CORPSE:   ripvma 0x%016llx-0x%016llx prot %d objsize 0x%llx path %s\n",
 				    corpse_vma(corpse_map, (vm_map_offset_t)ss->isf.rip),
 				    corpse_vma_end(corpse_map, (vm_map_offset_t)ss->isf.rip),
 				    corpse_vma_prot(corpse_map, (vm_map_offset_t)ss->isf.rip),
-				    corpse_vma_objsize(corpse_map, (vm_map_offset_t)ss->isf.rip));
+				    corpse_vma_objsize(corpse_map, (vm_map_offset_t)ss->isf.rip),
+				    rippath);
 				printf("CORPSE:   fltvma 0x%016llx-0x%016llx prot %d objsize 0x%llx\n",
 				    corpse_vma(corpse_map, (vm_map_offset_t)ss->cr2),
 				    corpse_vma_end(corpse_map, (vm_map_offset_t)ss->cr2),
