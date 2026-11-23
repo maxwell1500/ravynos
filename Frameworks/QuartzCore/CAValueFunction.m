@@ -17,6 +17,11 @@ NSString * const kCAValueFunctionRotateZ=@"kCAValueFunctionRotateZ";
 
 @implementation CAValueFunction
 
+-init {
+   _name=nil;
+   return self;
+}
+
 -initWithName:(NSString *)name {
    _name=[name copy];
    return self;

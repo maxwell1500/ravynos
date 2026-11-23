@@ -3,6 +3,7 @@
 
 #import <QuartzCore/CATransaction.h>
 #import <Foundation/NSDictionary.h>
+#include <objc/runtime.h>
 #include <stdio.h>
 
 NSString * const kCAFilterLinear=@"linear";
@@ -23,6 +24,65 @@ static int ravyn_freed_index;
 
 void ravyn_note_freed(void *object) {
    ravyn_freed_ring[ravyn_freed_index++ % RAVYN_FREED_RING] = object;
+}
+
+/* Membership of the live layer set.  Layers are added by -init and dropped
+ * by -dealloc; a second -dealloc for the same address means something
+ * released one reference too many and the allocator has already handed the
+ * block out again, so every ivar read in that frame is another object's
+ * bytes (Firefox died on _contentsGravity == "COND...", the text of a
+ * reused block, released into objc_release).  A pointer-keyed open table
+ * answers in constant time without touching the object itself. */
+#define RAVYN_LAYER_SLOTS 8192
+static void *ravyn_layer_set[RAVYN_LAYER_SLOTS];
+static int ravyn_layer_count;
+
+static unsigned ravyn_layer_hash(void *object) {
+   unsigned long h = (unsigned long)object;
+
+   h ^= h >> 33;
+   h *= 0xff51afd7ed558ccdUL;
+   h ^= h >> 29;
+   return (unsigned)h;
+}
+
+static int ravyn_layer_live_insert(void *object) {
+   unsigned i = ravyn_layer_hash(object) % RAVYN_LAYER_SLOTS;
+   int probe;
+
+   for (probe = 0; probe < RAVYN_LAYER_SLOTS; probe++) {
+    void *slot = ravyn_layer_set[(i + probe) % RAVYN_LAYER_SLOTS];
+
+    if (slot == object)
+     return 0;
+    if (slot == NULL) {
+     ravyn_layer_set[(i + probe) % RAVYN_LAYER_SLOTS] = object;
+     ++ravyn_layer_count;
+     return 1;
+    }
+   }
+   return 0;
+}
+
+/* Returns 1 when the layer was live and has now been removed.  Deletion
+ * leaves a hole; lookups tolerate holes by stopping only at an empty slot,
+ * which stays correct because the table is never rehashed. */
+static int ravyn_layer_live_remove(void *object) {
+   unsigned i = ravyn_layer_hash(object) % RAVYN_LAYER_SLOTS;
+   int probe;
+
+   for (probe = 0; probe < RAVYN_LAYER_SLOTS; probe++) {
+    void **slot = &ravyn_layer_set[(i + probe) % RAVYN_LAYER_SLOTS];
+
+    if (*slot == NULL)
+     return 0;
+    if (*slot == object) {
+     *slot = (void *)-1;
+     --ravyn_layer_count;
+     return 1;
+    }
+   }
+   return 0;
 }
 
 int ravyn_is_freed(void *object) {
@@ -114,6 +174,13 @@ static NSString * const kCAGravityResizeDefault = @"resize";
 
 -(void)setContentsGravity:(NSString *)gravity {
    if (_contentsGravity != gravity) {
+      if (gravity != nil) {
+       static int logged;
+       if (logged++ < 16)
+        fprintf(stderr, "[CALAYER] gravity %p class=%s for layer %p\n",
+            (void *)gravity, object_getClass(gravity) != Nil ?
+            class_getName(object_getClass(gravity)) : "(nil)", (void *)self);
+      }
       [_contentsGravity release];
       _contentsGravity = [gravity copy];
    }
@@ -363,6 +430,7 @@ extern unsigned char _CFIsObjCType(const void *cf);
 }
 
 -init {
+   ravyn_layer_live_insert(self);
    _superlayer=nil;
    _sublayers=[NSArray new];
    _delegate=nil;
@@ -374,6 +442,12 @@ extern unsigned char _CFIsObjCType(const void *cf);
    _contentsRect=CGRectMake(0,0,1,1);
    _contents=nil;
    _contentsKind=0;
+   /* Both are released in -dealloc and were left holding whatever the
+    * allocator handed back: a layer allocated over a recycled string block
+    * released the block's text ("ZTUM", "COND") and died in objc_release,
+    * reached from -[NSArray_concrete dealloc] releasing its sublayers. */
+   _contentsGravity=nil;
+   _textureId=nil;
    _transform=CATransform3DIdentity;
    _sublayerTransform=CATransform3DIdentity;
    _minificationFilter=kCAFilterLinear;
@@ -383,12 +457,27 @@ extern unsigned char _CFIsObjCType(const void *cf);
 }
 
 -(void)dealloc {
+   if (!ravyn_layer_live_remove(self)) {
+    static int warned;
+
+    if (warned++ < 8)
+     fprintf(stderr, "[CALAYER] double dealloc %p skipped\n", (void *)self);
+    return;
+   }
    ravyn_note_freed(self);
    [_sublayers release];
    [_animations release];
    [_minificationFilter release];
    [_magnificationFilter release];
    [self setContents:nil];
+   if (_contentsGravity != nil) {
+    static int logged;
+
+    if (logged++ < 16)
+     fprintf(stderr, "[CALAYER] dealloc %p gravity %p class=%s\n", (void *)self,
+         (void *)_contentsGravity, object_getClass(_contentsGravity) != Nil ?
+         class_getName(object_getClass(_contentsGravity)) : "(nil)");
+   }
    [_contentsGravity release];
    [_textureId release];
    [super dealloc];

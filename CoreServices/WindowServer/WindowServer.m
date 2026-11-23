@@ -844,7 +844,7 @@ static long WSNow_ms(void) {
 
 -(void)removeWindowByLevel:(WSWindowRecord *)window {
     if(window == nil) return;
-    if(logLevel < WS_INFO) fprintf(stderr,"[WS] REM win=%u lvl=%d frame=%d,%d %dx%d\n",
+    fprintf(stderr,"[WS] REM win=%u lvl=%d frame=%d,%d %dx%d\n",
         (unsigned)window.number,(int)window.level,
         (int)window.frame.origin.x,(int)window.frame.origin.y,
         (int)window.frame.size.width,(int)window.frame.size.height);
@@ -870,6 +870,8 @@ static long WSNow_ms(void) {
         (int)window.frame.size.width,(int)window.frame.size.height);
     if(logLevel >= WS_INFO)
         NSLog(@"removeWindowFromAllLevels %@", window);
+    fprintf(stderr,"[WS] REMALL win=%u app=%s lvl=%d\n",
+        (unsigned)window.number, bid, (int)window.level);
     pthread_mutex_lock(&renderLock);
     for(int i = 0; i < kCGNumReservedWindowLevels; ++i)
         [_windows[i] removeObject:window];
@@ -1542,9 +1544,12 @@ static BOOL trustedLaunchPath(const char *exe) {
                  * compositor. */
                 static unsigned long hb = 0;
                 if((hb++ % 200) == 0)
-                    fprintf(stderr, "[WS] COMPOSE iter=%lu damage=%d,%d %dx%d\n",
+                    fprintf(stderr, "[WS] COMPOSE iter=%lu damage=%d,%d %dx%d "
+                        "l2=%ld l4=%ld l7=%ld l8=%ld\n",
                         hb, (int)damage.origin.x, (int)damage.origin.y,
-                        (int)damage.size.width, (int)damage.size.height);
+                        (int)damage.size.width, (int)damage.size.height,
+                        (long)[_windows[2] count], (long)[_windows[4] count],
+                        (long)[_windows[7] count], (long)[_windows[8] count]);
             }
             if(!NSIsEmptyRect(damage)) {
             O2ContextSaveGState(ctx);

@@ -9,7 +9,17 @@
    NSUnimplementedMethod();
 }
 
+-init {
+   _transform=nil;
+   _ciEnabled=NO;
+   return self;
+}
+
 -initWithCoder:(NSCoder *)coder {
+   /* Not every unarchiver allows keyed coding; without a default the ivar
+    * keeps the allocator's bytes and -dealloc releases them. */
+   _transform=nil;
+   _ciEnabled=NO;
    if([coder allowsKeyedCoding]){
     NSKeyedUnarchiver *keyed=(NSKeyedUnarchiver *)coder;
     

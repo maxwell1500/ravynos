@@ -16,6 +16,8 @@
 
 -initWithFrame:(CGRect)rect {
    _frame=rect;
+   _timer=nil;   /* -dealloc sends -invalidate and -release; before this the
+                  * ivar held the allocator's recycled bytes */
 #if defined(__linux__)
    CGLError error;
    
