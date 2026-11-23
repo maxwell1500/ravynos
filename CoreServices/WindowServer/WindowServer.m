@@ -3618,6 +3618,53 @@ static BOOL trustedLaunchPath(const char *exe) {
     }
 }
 
+/* The menu bar's dropdowns belong to SystemUIServer, not to the app whose
+ * menu was opened, so a click in any other window is routed away from the
+ * process that is running menu tracking.  That loop waits on its own queue
+ * with an infinite deadline, so it never learns the menu should close: the
+ * dropdown stays on screen and the bar stops responding (measured: after
+ * opening Filer's File menu, clicking the desktop left six windows up and the
+ * menu never dismissed).  Escape is the tracking loop's cancel key, so send
+ * one to the menu's owner whenever a press goes somewhere else. */
+- (void)cancelOpenMenusExcept:(WSAppRecord *)target {
+    for(int level = kCGNumReservedWindowLevels - 1; level > kCGMainMenuWindowLevelKey; --level) {
+        NSArray *wins = _windows[level];
+        NSUInteger count = [wins count];
+
+        for(NSUInteger i = 0; i < count; ++i) {
+            WSWindowRecord *win = [wins objectAtIndex:i];
+            WSAppRecord *owner = (WSAppRecord *)win.app;
+
+            if(win.state == HIDDEN || win.state == MINIMIZED || win.state == CLOSED)
+                continue;
+            if(owner == nil || owner == target)
+                continue;
+            if(win.geometry.size.width <= 0 || win.geometry.size.height <= 0)
+                continue;
+            mach_port_t port = [owner port];
+            if(port == MACH_PORT_NULL)
+                continue;
+
+            struct mach_event ev;
+            memset(&ev, 0, sizeof(ev));
+            ev.code = NSKeyDown;
+            ev.keycode = 53;               /* Escape */
+            ev.windowID = win.number;
+            ev.chars[0] = 0x1b;
+            ev.charsIg[0] = 0x1b;
+            ev.x = win.geometry.origin.x + 1;
+            ev.y = win.geometry.origin.y + 1;
+
+            char kb[128]; int kn = snprintf(kb, sizeof(kb),
+                "[WS] menu %u cancel esc -> %s\n", (unsigned)win.number,
+                [[owner bundleID] UTF8String] ?: "(nil)");
+            if(kn > 0) write(2, kb, kn);
+            [self sendInlineData:&ev length:sizeof(ev)
+                        withCode:CODE_INPUT_EVENT toPort:port];
+        }
+    }
+}
+
 - (WSWindowRecord *)windowUnderPointer:(NSPoint)pos app:(WSAppRecord **)app {
     // We need to work from foreground (highest level) to background (0) to
     // find the foremost window. Otherwise we might be choosing something
@@ -3785,6 +3832,15 @@ static BOOL trustedLaunchPath(const char *exe) {
         case NSLeftMouseDown:
         case NSRightMouseDown: {
             const char *btn = event->code == NSLeftMouseDown ? "click" : "rclick";
+            {
+                /* Dismiss an open menu owned by another app before this press
+                 * is routed: see -cancelOpenMenusExcept:. */
+                WSWindowRecord *hit = nil;
+                WSAppRecord *hitApp = nil;
+                hit = [self windowUnderPointer:pos app:&hitApp];
+                if(hitApp != nil && hitApp != curApp)
+                    [self cancelOpenMenusExcept:hitApp];
+            }
             fprintf(stderr, "[WS] t=%ld %s at (%d,%d) win=%u app=%s\n",
                     WSNow_ms(), btn, (int)pos.x, (int)pos.y, (unsigned)window.number,
                     [[app bundleID] UTF8String] ?: "(nil)");

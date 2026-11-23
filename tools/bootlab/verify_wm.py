@@ -862,6 +862,40 @@ def main():
                        and x["code"] in (1, 2)]
                 res.check("menu bar click reached the bar", bool(hit),
                           "events on the bar=%d" % len(hit))
+
+            # An open menu that will not close is the wedge the desktop
+            # showed: menu tracking is a nested event loop inside
+            # SystemUIServer, and if it never exits the whole bar is dead.
+            # Clicking the desktop is the ordinary way out of it.
+            if opened or new:
+                # The dropdown is often created before the snapshot above, so
+                # "new" can be empty while sv-done says the menu opened; treat
+                # any SUI window that is not the bar as the dropdown.
+                opened_wins = set(x["win"] for x in new)
+                if not opened_wins:
+                    _, fr, _, _ = sniffer.snapshot()
+                    opened_wins = set(x["win"] for x in fr
+                                      if x["app"] == "com.ravynos.SystemUIServer"
+                                      and x["win"] != b["win"] and x["fh"] > 40)
+            else:
+                opened_wins = set()
+            if opened_wins:
+                g.click_at(b["fx"] + 800, b["fy"] - 200, tol=6)
+                end = time.time() + 30.0
+                gone = False
+                still = []
+                while time.time() < end:
+                    time.sleep(0.5)
+                    _, fr, destroys, _ = sniffer.snapshot()
+                    dead = set(d["win"] for d in destroys)
+                    still = [x for x in fr
+                             if x["win"] in opened_wins and x["win"] not in dead
+                             and x["fw"] > 0]
+                    if not still:
+                        gone = True
+                        break
+                res.check("clicking away closed the dropdown", gone,
+                          "dropdown windows still up=%d" % len(still))
             return res.summary()
 
         if args.only_dock:
