@@ -1515,6 +1515,19 @@ static BOOL trustedLaunchPath(const char *exe) {
         pthread_mutex_lock(&renderLock);
         ctx = [fb context];
         pid_t capturedPID = [fb captured];
+        if(capturedPID != 0) {
+            /* Draws stop entirely while a display is captured, which hides
+             * every later window (Firefox's never reached the compositor).
+             * Name the holder once per change so one boot shows it. */
+            static pid_t capturedLogged = -1;
+            static int capturedCount = 0;
+            if(capturedPID != capturedLogged || capturedCount < 3) {
+                capturedLogged = capturedPID;
+                capturedCount++;
+                fprintf(stderr, "[WS] DRAW skipped: fb captured by pid %d\n",
+                    (int)capturedPID);
+            }
+        }
         if(capturedPID == 0) {
             pthread_mutex_lock(&damageLock);
             NSRect damage = NSIntersectionRect(_damageRect, _geometry);
@@ -1522,6 +1535,17 @@ static BOOL trustedLaunchPath(const char *exe) {
             _sceneDirty = NO;
             pthread_mutex_unlock(&damageLock);
 
+            {
+                /* Heartbeat: prove the compositor keeps iterating and show
+                 * what damage (if any) it sees, so a window that never
+                 * reaches the draw loop can be told apart from a stalled
+                 * compositor. */
+                static unsigned long hb = 0;
+                if((hb++ % 200) == 0)
+                    fprintf(stderr, "[WS] COMPOSE iter=%lu damage=%d,%d %dx%d\n",
+                        hb, (int)damage.origin.x, (int)damage.origin.y,
+                        (int)damage.size.width, (int)damage.size.height);
+            }
             if(!NSIsEmptyRect(damage)) {
             O2ContextSaveGState(ctx);
             O2ContextClipToRect(ctx, (O2Rect)damage);
@@ -1534,6 +1558,31 @@ static BOOL trustedLaunchPath(const char *exe) {
                     WSWindowRecord *win = [wins objectAtIndex:i];
                     if(win.state == HIDDEN || win.state == MINIMIZED || win.state == CLOSED)
                         continue;
+                    /* Firefox keeps its window out of the composite while
+                     * the harness screenshots, and neither state nor
+                     * geometry explains it from the client side; name each
+                     * drawn window (throttled) so one boot shows whether it
+                     * reaches the draw at all and with what surface. */
+                    {
+                        static int drawLog = 0;
+                        static unsigned seenNum[32];
+                        static int seenCount = 0;
+                        int known = 0;
+                        for(int s = 0; s < seenCount; s++)
+                            if(seenNum[s] == (unsigned)win.number) { known = 1; break; }
+                        if(!known && drawLog < 32) {
+                            drawLog++;
+                            if(seenCount < 32) seenNum[seenCount++] = (unsigned)win.number;
+                            fprintf(stderr, "[WS] DRAW lvl=%d win=%u state=%d "
+                                "geom=%d,%d %dx%d surf=%p buf=%p\n",
+                                level, (unsigned)win.number, (int)win.state,
+                                (int)win.geometry.origin.x,
+                                (int)win.geometry.origin.y,
+                                (int)win.geometry.size.width,
+                                (int)win.geometry.size.height,
+                                (void *)(__bridge void *)win.surface, (void *)win.surfaceBuf);
+                        }
+                    }
                     /* A window whose shm surface never mapped (shm_open or
                      * mmap failed) has a NULL surface; drawing it faults. */
                     if(win.surface != NULL) {
@@ -1811,6 +1860,8 @@ static BOOL trustedLaunchPath(const char *exe) {
     struct wsRPCSimple *args = (struct wsRPCSimple *)msg->data;
     WSDisplay *display = [self displayWithID:args->val1];
     struct wsRPCSimple reply = { {kCGDisplayCaptureWithOptions, 4}, kCGErrorSuccess };
+    fprintf(stderr, "[WS] DISPLAY-CAPTURE pid=%d display=%d\n",
+        (int)msg->pid, (int)args->val1);
     if(!display || [display capture:msg->pid withOptions:args->val2] != YES)
         reply.val1 = kCGErrorFailure;
     [self sendInlineData:&reply length:sizeof(reply) withCode:MSG_ID_RPC toPort:msg->descriptor.name];

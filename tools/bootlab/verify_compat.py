@@ -147,7 +147,7 @@ def firefox_rendered_page(monitor_path, out_dir):
     mon = Monitor(monitor_path)
     best = 0
     box = None
-    for i in range(20):
+    for i in range(40):
         p = os.path.join(out_dir, "web_%d.ppm" % i)
         mon.cmd("screendump %s" % p, wait=1.5)
         n = page_pixels(p)

@@ -88,7 +88,20 @@ int ravyn_is_freed(void *object) {
  * selector calls only resolve against this implementation's own interface;
  * declare the propagation helper before first use or setContents: below
  * compiles to an unresolvable message. */
+extern int ravyn_was_freed_array(const void *object);
+
 -(void)_setNeedsDisplayOfSublayers {
+   /* Name a sublayers array that the allocator has already freed: Firefox
+    * reaches here from -setContents: with a dead array (see the freed-array
+    * ring in objc4's NSObject.mm) and fast-enumerating it faults on the
+    * 0xE5 fill. */
+   if (_sublayers != nil && ravyn_was_freed_array(_sublayers)) {
+    static int warned;
+    if (warned++ < 8)
+     fprintf(stderr, "[CALAYER] _sublayers %p for layer %p was freed\n",
+         (void *)_sublayers, (void *)self);
+    return;
+   }
    for(CALayer *child in _sublayers)
     [child setNeedsDisplay];
 }

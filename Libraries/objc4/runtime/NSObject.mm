@@ -46,6 +46,47 @@
  * could not find ("Symbol not found: __Z21_objc_isKnownClassPtrPKv"). */
 extern "C" BOOL _objc_isKnownClassPtr(const void *ptr);
 
+/* Firefox dies in -[CALayer _setNeedsDisplayOfSublayers] enumerating a
+ * _sublayers NSArray the allocator has already freed and filled with 0xE5
+ * (receiver 0x1249941a0, "isa" 0x65e5e5e5e5e0): the array is over-released
+ * while its layer is still alive.  Record recently freed Foundation array
+ * objects so the layer side can name one instead of faulting on it.
+ * Only array classes are recorded: a ring of every dealloc would churn
+ * past the interesting free in seconds under Firefox's allocation rate. */
+#define RAVYN_ARRAY_RING 128
+static void *ravyn_array_ring[RAVYN_ARRAY_RING];
+static int ravyn_array_ring_index;
+
+extern "C" void ravyn_note_freed_array(const void *object)
+{
+    Class cls;
+    const char *name;
+
+    /* object_getClass, not *(Class *)object: instances use the packed
+     * non-pointer isa, whose first word is not a Class (dereferencing it
+     * killed WindowServer at boot). */
+    if (object == NULL) return;
+    cls = object_getClass((id)object);
+    if (cls == Nil) return;
+    name = class_getName(cls);
+    if (name == NULL) return;
+    if (strstr(name, "NSArray_concrete") == NULL &&
+        strstr(name, "NSMutableArray_concrete") == NULL)
+        return;
+    ravyn_array_ring[ravyn_array_ring_index++ % RAVYN_ARRAY_RING] =
+        (void *)object;
+}
+
+extern "C" int ravyn_was_freed_array(const void *object)
+{
+    int i;
+
+    for (i = 0; i < RAVYN_ARRAY_RING; i++)
+        if (ravyn_array_ring[i] == object)
+            return 1;
+    return 0;
+}
+
 @interface NSInvocation
 - (SEL)selector;
 @end
@@ -2421,10 +2462,11 @@ __attribute__((objc_nonlazy_class))
 
 // Replaced by NSZombies
 - (void)dealloc {
+    ravyn_note_freed_array(self);
     _objc_rootDealloc(self);
 }
 
-// Previously used by GC. Now a placeholder for binary compatibility.
+
 - (void) finalize {
 }
 
