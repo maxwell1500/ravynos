@@ -646,6 +646,11 @@ def main():
                     help="just boot, focus Filer, send Command-N and report "
                          "whether a second window appears (with the [NSEQ] "
                          "trace of the key-equivalent match)")
+    ap.add_argument("--only-zoom", action="store_true",
+                    help="just boot, click the green button, then screendump the "
+                         "zoomed window to --shot (traffic-light geometry)")
+    ap.add_argument("--shot", default=os.path.join(WORK, "zoom.ppm"),
+                    help="screendump path for --only-zoom")
     ap.add_argument("--only-dock", action="store_true",
                     help="just boot, then click along the Dock strip and report "
                          "which tile views received the click")
@@ -812,6 +817,37 @@ def main():
                 res.check("pointer at %d,%d" % (tx, ty), ex <= 4 and ey <= 4,
                           "arrived %d,%d (d=%d,%d)" % (p["x"], p["y"], ex, ey))
             print("   worst residual: %d px" % worst, flush=True)
+            return res.summary()
+
+        if args.only_zoom:
+            evs, frames, _, _ = sniffer.snapshot()
+            fr = [x for x in frames if x["app"] == "com.ravynos.Filer"
+                  and x["fw"] > 100]
+            f = fr[-1] if fr else None
+            if f is None:
+                raise SystemExit("no Filer window")
+            res.check("Filer window present", True,
+                      "frame=%d,%d %dx%d" % (f["fx"], f["fy"], f["fw"], f["fh"]))
+            # The first click only activates the window (the app was not
+            # frontmost), so the control press has to be a second one.
+            g.click_at(f["fx"] + f["fw"] // 2, f["fy"] + f["fh"] - 16)
+            time.sleep(1.5)
+            # The green control sits third from the left, same baseline as the
+            # yellow one --only-min aims at.
+            g.click_at(f["fx"] + 65, f["fy"] + f["fh"] - 16)
+            time.sleep(3.0)
+            evs, frames, _, _ = sniffer.snapshot()
+            fl = [x for x in frames if x["app"] == "com.ravynos.Filer"
+                  and x["fw"] > 100]
+            z = fl[-1] if fl else None
+            if z is not None:
+                res.check("green button zoomed the window",
+                          (z["fw"], z["fh"]) != (f["fw"], f["fh"]),
+                          "frame=%d,%d %dx%d" % (z["fx"], z["fy"], z["fw"], z["fh"]))
+            # Reuse the live monitor: QEMU serves one client per socket, so a
+            # second Hmp() on the same path times out.
+            g.hmp.cmd("screendump %s" % os.path.abspath(args.shot), wait=1.5)
+            print("   screendump: %s" % os.path.abspath(args.shot), flush=True)
             return res.summary()
 
         if args.only_menu:

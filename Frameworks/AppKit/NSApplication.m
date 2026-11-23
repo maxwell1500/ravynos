@@ -1768,6 +1768,17 @@ static BOOL _menuDropDeepestNestedSubmenu(NSMenu *menu, int depth) {
       return;
    }
 
+   if([event type]==NSLeftMouseDown || [event type]==NSLeftMouseUp){
+    static int nMouse = 0;
+    if(nMouse < 40) {
+        nMouse++;
+        fprintf(stderr, "[NSApp] %s window=%p num=%d loc=%d,%d\n",
+                [event type]==NSLeftMouseDown ? "down" : "up",
+                [event window], (int)[event windowNumber],
+                (int)[event locationInWindow].x, (int)[event locationInWindow].y);
+    }
+   }
+
    [[event window] sendEvent:event];
 }
 
