@@ -47,7 +47,10 @@
    return self;
 }
 
+extern void ravyn_note_freed(void *object);
+
 -(void)dealloc {
+   ravyn_note_freed(self);
    [_timer invalidate];
    [_timer release];
    [super dealloc];

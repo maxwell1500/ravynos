@@ -3,10 +3,49 @@
 
 #import <QuartzCore/CATransaction.h>
 #import <Foundation/NSDictionary.h>
+#include <stdio.h>
 
 NSString * const kCAFilterLinear=@"linear";
 NSString * const kCAFilterNearest=@"nearest";
 NSString * const kCAFilterTrilinear=@"trilinear";
+
+/* Firefox died messaging an object at an address the allocator had already
+ * freed and filled with 0xE5 (receiver 0x12530fb00, "isa" 0x65e5e5e5e5e0,
+ * reached from -[CALayer setContents:]/setNeedsDisplay through the KVC
+ * "_view" lookup).  CALayer keeps its _context unretained and AppKit frees
+ * the context with its view, so a layer that outlives or migrates between
+ * view trees holds a dead pointer.  Track recently freed layers and
+ * contexts: every site that messages them checks the ring first, so the
+ * stale reference is named instead of faulting. */
+#define RAVYN_FREED_RING 256
+static void *ravyn_freed_ring[RAVYN_FREED_RING];
+static int ravyn_freed_index;
+
+void ravyn_note_freed(void *object) {
+   ravyn_freed_ring[ravyn_freed_index++ % RAVYN_FREED_RING] = object;
+}
+
+int ravyn_is_freed(void *object) {
+   int i;
+
+   for (i = 0; i < RAVYN_FREED_RING; i++)
+    if (ravyn_freed_ring[i] == object)
+     return 1;
+   return 0;
+}
+
+/* Message a context only when it is still alive. */
+#define RAVYN_LIVE_CONTEXT(ctx) ({                       \
+   CALayerContext *_c = (ctx);                           \
+   if (_c != nil && ravyn_is_freed(_c)) {                \
+    static int _w;                                       \
+    if (_w++ < 8)                                        \
+     fprintf(stderr, "[CALAYER] stale context %p skipped\n", \
+         (void *)_c);                                    \
+    _c = nil;                                            \
+   }                                                     \
+   _c;                                                   \
+})
 
 @implementation CALayer
 
@@ -259,7 +298,7 @@ extern unsigned char _CFIsObjCType(const void *cf);
     _contentsKind=3;
    }
    _contents=value;
-  CALayerContext *viewContext=_context;
+  CALayerContext *viewContext=RAVYN_LIVE_CONTEXT(_context);
   if(viewContext!=nil){
    id view=[viewContext valueForKey:@"view"];
    if(view != nil)
@@ -331,6 +370,7 @@ extern unsigned char _CFIsObjCType(const void *cf);
 }
 
 -(void)dealloc {
+   ravyn_note_freed(self);
    [_sublayers release];
    [_animations release];
    [_minificationFilter release];
@@ -355,7 +395,8 @@ extern unsigned char _CFIsObjCType(const void *cf);
 -(void)addSublayer:(CALayer *)layer {
    [self setSublayers:[_sublayers arrayByAddingObject:layer]];
    [layer _setContext:_context];
-   [[_context valueForKey:@"view"] setNeedsDisplay:YES];
+   { CALayerContext *ctx=RAVYN_LIVE_CONTEXT(_context);
+     [[ctx valueForKey:@"view"] setNeedsDisplay:YES]; }
 }
 
 -(void)replaceSublayer:(CALayer *)layer with:(CALayer *)other {
@@ -410,7 +451,7 @@ extern unsigned char _CFIsObjCType(const void *cf);
 
 -(void)setNeedsDisplay {
    _needsDisplay=YES;
-   CALayerContext *viewContext=_context;
+   CALayerContext *viewContext=RAVYN_LIVE_CONTEXT(_context);
    if(viewContext!=nil){
     id view=[viewContext valueForKey:@"view"];
     if(view != nil)
@@ -420,7 +461,7 @@ extern unsigned char _CFIsObjCType(const void *cf);
 
 -(void)setNeedsDisplayInRect:(CGRect)rect {
    _needsDisplay=YES;
-   CALayerContext *viewContext=_context;
+   CALayerContext *viewContext=RAVYN_LIVE_CONTEXT(_context);
    if(viewContext!=nil){
     id view=[viewContext valueForKey:@"view"];
     if(view != nil)

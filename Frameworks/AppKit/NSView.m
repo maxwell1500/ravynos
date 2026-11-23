@@ -293,6 +293,13 @@ static BOOL NSViewLayersEnabled=YES;
 	if (_rectsBeingRedrawn!=NULL) {
 		NSZoneFree(NULL, _rectsBeingRedrawn);
 	}
+   /* CALayer holds its _context unretained, so dropping the context while
+    * the layer tree still points at it leaves a dangling receiver: the
+    * next -[CALayer addSublayer:] messages [_context valueForKey:@"view"]
+    * and faults on the freed object (measured: receiver 0x65e5e5e5e5e0,
+    * the allocator's 0xE5 free fill, reached from -[CALayer _setContext:]
+    * during layer teardown).  Clear the tree first. */
+   [_layer _setContext:nil];
    [_layer release];
    [_inputContext release];
    
@@ -1607,6 +1614,9 @@ static inline void buildTransformsIfNeeded(NSView *self) {
 
 -(void)_removeLayerFromSuperlayer {
    [_layer removeFromSuperlayer];    
+   /* The layer tree keeps _context unretained (see -dealloc): clear it
+    * before the context is deallocated. */
+   [_layer _setContext:nil];
    [_layerContext invalidate];
    [_layerContext release];
    _layerContext=nil;
