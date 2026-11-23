@@ -45,4 +45,9 @@ THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR IMPLI
  * Returns YES when the event was consumed. */
 - (BOOL)handleEvent:(NSEvent *)event;
 
+/* Modern callers (Firefox on focus loss) discard pending IME composition
+ * through this; without it the message is fatal -- "unrecognized selector
+ * sent to instance ... (no message forward handler is installed)". */
+- (void)discardMarkedText;
+
 @end

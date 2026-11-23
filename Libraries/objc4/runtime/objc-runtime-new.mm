@@ -2538,6 +2538,8 @@ static void reconcileInstanceVariables(Class cls, Class supercls, const class_ro
 * Returns the real class structure for the class. 
 * Locking: runtimeLock must be write-locked by the caller
 **********************************************************************/
+/* Defined further down; C linkage because CoreFoundation declares it so. */
+extern "C" BOOL _objc_isKnownClassPtr(const void *ptr);
 static Class realizeClassWithoutSwift(Class cls, Class previously)
 {
     runtimeLock.assertLocked();
@@ -2547,6 +2549,31 @@ static Class realizeClassWithoutSwift(Class cls, Class previously)
     Class metacls;
 
     if (!cls) return nil;
+    /* A message sent to a C-allocated CoreFoundation object arrives here
+     * with its _cfisa -- a CFRuntimeClass struct pointer -- as `cls`.
+     * cls->setData(rw) below then writes through that struct's fourth
+     * word, which holds a function pointer, so the write lands in code
+     * bytes and the kernel later kills the process for text-page
+     * corruption (measured: CF __TEXT &___CFStringDeallocate, and a dirty
+     * XUL __TEXT page).  A real class always has a metaclass for its isa;
+     * a CFRuntimeClass starts with the small `version` word (0), so its
+     * ISA() is nil or garbage.  Refuse those and name them once.
+     * (A class-list test is wrong here: during early image realization
+     * the registering class is not in objc_getClassList() yet, which
+     * broke launchd's startup outright.) */
+    {
+        Class isa = cls->ISA();
+        if ((uintptr_t)isa < 0x1000) {
+            static int warned = 0;
+            if (warned < 8) {
+                warned++;
+                _objc_inform("[OBJC] refuse realize of non-class %p "
+                             "(isa %p caller %p)", (void *)cls, (void *)isa,
+                             (void *)__builtin_return_address(0));
+            }
+            return cls;
+        }
+    }
     if (cls->isRealized()) return cls;
     ASSERT(cls == remapClass(cls));
 

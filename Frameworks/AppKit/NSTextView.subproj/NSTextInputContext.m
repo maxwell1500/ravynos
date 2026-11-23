@@ -41,4 +41,14 @@ THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR IMPLI
    return YES;
 }
 
+-(void)discardMarkedText {
+   /* Clear any in-progress composition by replacing it with an empty
+    * marked string, which every NSTextInputClient implements. */
+   if([_client respondsToSelector:@selector(setMarkedText:selectedRange:replacementRange:)])
+    [_client setMarkedText:@"" selectedRange:NSMakeRange(0,0)
+           replacementRange:NSMakeRange(NSNotFound,0)];
+   else if([_client respondsToSelector:@selector(unmarkText)])
+    [_client unmarkText];
+}
+
 @end

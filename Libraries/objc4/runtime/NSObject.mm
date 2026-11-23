@@ -32,6 +32,7 @@
 #include <stdbool.h>
 #include <mach/mach.h>
 #include <mach-o/dyld.h>
+#include <mach-o/loader.h>
 #include <mach-o/nlist.h>
 #include <sys/types.h>
 #include <sys/mman.h>
@@ -39,6 +40,11 @@
 #include <map>
 #include <execinfo.h>
 #include "NSObject-internal.h"
+
+/* C linkage: the definition in objc-runtime-new.mm is extern "C", and a
+ * plain C++ declaration here compiled to a mangled reference that dyld
+ * could not find ("Symbol not found: __Z21_objc_isKnownClassPtrPKv"). */
+extern "C" BOOL _objc_isKnownClassPtr(const void *ptr);
 
 @interface NSInvocation
 - (SEL)selector;
@@ -1605,6 +1611,79 @@ objc_autorelease(id obj)
 {
     if (!obj) return obj;
     if (obj->isTaggedPointer()) return obj;
+    /* Firefox dies inside the isa read below with a receiver whose high
+     * dword is missing (measured 0x17aaf2e0 for a live object at
+     * 0x117aaf2e0), so some caller stored the pointer through a 32-bit
+     * type.  Print the caller once per boot before the same read faults. */
+    if ((uintptr_t)obj > 0x10000 && (uintptr_t)obj < 0x100000000ULL) {
+        static int warned = 0;
+        if (warned < 4) {
+            id candidate = (id)((uintptr_t)obj + 0x100000000ULL);
+            Class isa = *(Class *)candidate;
+            Class cls = object_getClass(candidate);
+            uintptr_t *frame = (uintptr_t *)__builtin_frame_address(0);
+            int wi;
+
+            warned++;
+            fprintf(stderr, "[AUTOREL] low %p -> real %p isa %p class %s\n",
+                    (void *)obj, (void *)candidate, (void *)isa,
+                    cls ? class_getName(cls) : "?");
+            if (cls) {
+                const char *(*utf8)(id, SEL) =
+                    (const char *(*)(id, SEL))objc_msgSend;
+                const char *text = utf8(candidate,
+                    sel_registerName("UTF8String"));
+                char shown[81];
+                int i;
+
+                for (i = 0; i < 80 && text && text[i]; i++)
+                    shown[i] = text[i];
+                shown[i] = '\0';
+                fprintf(stderr, "[AUTOREL] text \"%s\"\n", shown);
+                /* Keep the process alive for the run: autorelease the
+                 * object the truncated pointer really denotes. */
+                return candidate->autorelease();
+            }
+            /* The immediate return address is unreliable (the call can
+             * arrive through a stub), so name every stack word that lies
+             * inside a loaded image instead: image + offset. */
+            for (wi = 0; wi < 24; wi++) {
+                uintptr_t w = frame[wi];
+                uint32_t ni = _dyld_image_count(), ki;
+                int named = 0;
+
+                if (w < 0x1000)
+                    continue;
+                for (ki = 0; ki < ni && !named; ki++) {
+                    const struct mach_header *h = _dyld_get_image_header(ki);
+                    const struct load_command *lc =
+                        (const struct load_command *)((const char *)h +
+                            sizeof(struct mach_header_64));
+                    uint32_t c;
+
+                    for (c = 0; c < h->ncmds;
+                        c++, lc = (const struct load_command *)
+                            ((const char *)lc + lc->cmdsize)) {
+                        const struct segment_command_64 *seg;
+                        uintptr_t s;
+
+                        if (lc->cmd != LC_SEGMENT_64)
+                            continue;
+                        seg = (const struct segment_command_64 *)lc;
+                        s = (uintptr_t)seg->vmaddr +
+                            _dyld_get_image_vmaddr_slide(ki);
+                        if (w >= s && w < s + seg->vmsize) {
+                            fprintf(stderr, "[AUTOREL]  st[%d] %s+0x%llx\n",
+                                    wi, _dyld_get_image_name(ki),
+                                    (unsigned long long)(w - s));
+                            named = 1;
+                            break;
+                        }
+                    }
+                }
+            }
+        }
+    }
     return obj->autorelease();
 }
 

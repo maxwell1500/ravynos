@@ -8,12 +8,66 @@ THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR IMPLI
 #import "NSArray_concrete.h"
 #import <Foundation/NSRaise.h>
 #import <Foundation/NSRaiseException.h>
+#import <Foundation/NSString.h>
+#import <CoreFoundation/CoreFoundation.h>
 #include <stdio.h>
 
 @implementation NSArray_concrete
 
 static inline NSArray_concrete *newWithCount(NSZone *zone,NSUInteger count){
    return NSAllocateObject([NSArray_concrete class],sizeof(id)*count,zone);
+}
+
+/* A C-allocated CF object stored as an array element is retained by
+ * msgSend on first use, and objc4 reads its _cfisa -- a CFRuntimeClass
+ * struct pointer -- as a Class: realization then writes class flags
+ * through a struct function-pointer field, i.e. straight into code bytes
+ * (measured: CAS fault at &___CFStringDeallocate in CoreFoundation's
+ * __TEXT, Firefox died ~7 s after window creation).  Bridge C-CF string
+ * elements into real NSStrings and CFRetain other C instances (never
+ * msgSend them), mirroring NSMutableDictionary_mapTable.m's value
+ * callbacks.  The array's dealloc releases with the same rule. */
+extern Boolean _CFIsCFInstance(CFTypeRef cf);
+
+static id ravyn_array_retain_element(id o) {
+   if(o==NULL)
+    return nil;
+   if(_CFIsCFInstance((CFTypeRef)o)) {
+    if(CFGetTypeID((CFTypeRef)o)==CFStringGetTypeID()) {
+     CFIndex length=CFStringGetLength((CFStringRef)o);
+     unichar *characters=NSZoneMalloc(NULL,(NSUInteger)length*sizeof(unichar));
+     if(characters!=NULL) {
+      id string;
+      CFStringGetCharacters((CFStringRef)o,CFRangeMake(0,length),characters);
+      string=[[NSString alloc] initWithCharacters:characters length:(NSUInteger)length];
+      NSZoneFree(NULL,characters);
+      if(string!=nil)
+       return string;
+     }
+    }
+    /* Non-string C instance (not yet measured in the wild): keep C
+     * ownership so no objc msgSend ever touches it, and say so once. */
+    {
+     static int warned=0;
+     if(warned<3){
+      warned++;
+      fprintf(stdout,"[NSARR] C-instance element %p typeID=%lu retained as CF\n",
+              (void *)o,(unsigned long)CFGetTypeID((CFTypeRef)o));
+     }
+    }
+    return (id)CFRetain((CFTypeRef)o);
+   }
+   return [o retain];
+}
+
+static void ravyn_array_release_element(id o) {
+   if(o==NULL)
+    return;
+   if(_CFIsCFInstance((CFTypeRef)o)) {
+    CFRelease((CFTypeRef)o);
+    return;
+   }
+   [o release];
 }
 
 NSArray *NSArray_concreteNewWithCount(NSZone *zone,id **objects,NSUInteger count){
@@ -119,7 +173,7 @@ named_done:
              (void *)o,(void *)isa);
     }
     }
-    self->_objects[i]=[o retain];
+    self->_objects[i]=ravyn_array_retain_element(o);
    }
 
    return self;
@@ -133,9 +187,9 @@ NSArray *NSArray_concreteWithArrayAndObject(NSArray *array,id object) {
 
    [array getObjects:self->_objects];
    for(i=0;i<count;i++)
-    [self->_objects[i] retain];
+    self->_objects[i]=ravyn_array_retain_element(self->_objects[i]);
 
-   self->_objects[count]=[object retain];
+   self->_objects[count]=ravyn_array_retain_element(object);
 
    return self;
 }
@@ -149,7 +203,7 @@ NSArray *NSArray_concreteWithArrayAndArray(NSArray *array1,NSArray *array2) {
    [array1 getObjects:self->_objects];
    [array2 getObjects:self->_objects+count1];
    for(i=0;i<total;i++)
-    [self->_objects[i] retain];
+    self->_objects[i]=ravyn_array_retain_element(self->_objects[i]);
 
    return self;
 }
@@ -163,7 +217,7 @@ NSArray *NSArray_concreteWithArrayRange(NSArray *array,NSRange range) {
    [array getObjects:self->_objects range:range];
 
    for(i=0;i<range.length;i++)
-    [self->_objects[i] retain];
+    self->_objects[i]=ravyn_array_retain_element(self->_objects[i]);
 
    return self;
 }
@@ -172,7 +226,7 @@ NSArray *NSArray_concreteWithArrayRange(NSArray *array,NSRange range) {
    NSInteger count=_count;
 
    while(--count>=0)
-    [_objects[count] release];
+    ravyn_array_release_element(_objects[count]);
 
    NSDeallocateObject(self);
    return;
