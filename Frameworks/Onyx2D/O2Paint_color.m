@@ -30,6 +30,10 @@
 
 @implementation O2Paint_color
 
+-(O2argb8u)_constantColor_argb8u_PRE {
+   return _argb8u_PRE;
+}
+
 ONYX2D_STATIC int color_largb8u_PRE(O2Paint *selfX,int x,int y,O2argb8u *span,int length){
    O2Paint_color *self=(O2Paint_color *)selfX;
    O2argb8u  rgba=self->_argb8u_PRE;
@@ -84,3 +88,11 @@ ONYX2D_STATIC int color_largb32f_PRE(O2Paint *selfX,int x,int y,O2argb32f *span,
 }
 
 @end
+
+BOOL O2PaintIsConstantColor(O2Paint *paint){
+   return paint!=NULL && paint->_paint_largb8u_PRE==color_largb8u_PRE;
+}
+
+O2argb8u O2PaintConstantColor_argb8u_PRE(O2Paint *paint){
+   return [(O2Paint_color *)paint _constantColor_argb8u_PRE];
+}

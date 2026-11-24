@@ -677,6 +677,44 @@ ONYX2D_STATIC void O2ApplyCoverageToSpan_largb32f_PRE(O2argb32f *dst,int icovera
 /* Paint functions can selectively paint or not paint at all, e.g. gradients with extend turned off, they do this by returning a negative chunk for a pixels which aren't generated and positive chunk for pixels that are. We need to make sure we cover the entire span so we loop until the span is complete.
  */
 ONYX2D_STATIC_INLINE void O2RasterizeWriteCoverageSpan8888_Normal(O2Surface *surface,O2Surface *mask,O2Paint *paint,int x, int y,int coverage,int length,O2BlendSpan_argb8u blendFunction) {
+    /* A fully covered span of one solid colour needs neither a source span
+     * nor the destination when the colour is opaque: writing it used to cost
+     * four passes over the pixels (materialize source, read destination,
+     * source-over, write back), and window backgrounds are exactly this. */
+    if(mask==NULL && coverage==256 && length>0 && O2PaintIsConstantColor(paint)){
+     O2argb8u color=O2PaintConstantColor_argb8u_PRE(paint);
+     uint32_t  word=*(uint32_t *)&color;
+
+     if((word&0xFF000000)==0xFF000000){
+      O2argb8u *dst=__builtin_alloca(length*sizeof(O2argb8u));
+      uint32_t *fill=(uint32_t *)dst;
+      int       i;
+
+      for(i=0;i<length;i++)
+       fill[i]=word;
+
+      O2SurfaceWriteSpan_argb8u_PRE(surface,x,y,dst,length);
+      return;
+     }
+
+     O2argb8u *dst=__builtin_alloca(length*sizeof(O2argb8u));
+     O2argb8u *direct=surface->_read_argb8u(surface,x,y,dst,length);
+
+     if(direct!=NULL)
+      dst=direct;
+
+     { /* one colour for the whole span: blend it into each pixel */
+      int i;
+      for(i=0;i<length;i++)
+       O2argb8u_sover_by_coverage(&color,dst+i,256,1);
+     }
+
+     if(direct==NULL)
+      O2SurfaceWriteSpan_argb8u_PRE(surface,x,y,dst,length);
+
+     return;
+    }
+
     O2argb8u *dst=__builtin_alloca(length*sizeof(O2argb8u));
     O2argb8u *direct=surface->_read_argb8u(surface,x,y,dst,length);
    

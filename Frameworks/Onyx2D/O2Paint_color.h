@@ -36,4 +36,16 @@
 - initWithGray:(O2Float)gray alpha:(O2Float)alpha surfaceToPaintTransform:(O2AffineTransform)transform;
 - initWithRed:(O2Float)red green:(O2Float)green blue:(O2Float)blue alpha:(O2Float)alpha surfaceToPaintTransform:(O2AffineTransform)transform;
 
+-(O2argb8u)_constantColor_argb8u_PRE;
+
 @end
+
+/* YES when the paint paints one solid colour everywhere: callers use it to
+ * skip materializing a whole span of identical pixels. */
+BOOL O2PaintIsConstantColor(O2Paint *paint);
+
+/* Reads a solid colour paint's premultiplied value without needing a paint
+ * transform: only valid when O2PaintIsConstantColor() is YES. */
+O2argb8u O2PaintConstantColor_argb8u_PRE(O2Paint *paint);
+
+
