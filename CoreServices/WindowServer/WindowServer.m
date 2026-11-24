@@ -733,15 +733,24 @@ static long WSNow_ms(void) {
         }
 
         if(logLevel < WS_INFO)
-            fprintf(stderr, "[WS] REMAP win=%u %dx%d->%dx%d buf=0x%zx size=0x%zx\n",
+            fprintf(stderr, "[WS] REMAP win=%u %dx%d->%dx%d buf=%llx size=%llx\n",
                 (unsigned)data->windowID, oldW, oldH, (int)data->w, (int)data->h,
-                (size_t)winrec.surfaceBuf, (size_t)winrec.bufSize);
+                (unsigned long long)(uintptr_t)winrec.surfaceBuf,
+                (unsigned long long)winrec.bufSize);
 
         winrec.surface = [[O2Surface alloc] initWithBytes:winrec.surfaceBuf width:data->w
             height:data->h bitsPerComponent:8 bytesPerRow:4*(data->w)
             colorSpace:[fb colorSpace]
             bitmapInfo:kCGBitmapByteOrderDefault|kCGImageAlphaPremultipliedFirst];
         pthread_mutex_unlock(&renderLock);
+
+        /* The surface is new memory of a new size: the previous frame holds
+         * nothing usable for this rectangle, and a window that resizes
+         * without a visibility transition (zoom, programmatic setFrame) does
+         * not mark the scene dirty otherwise -- the zoomed window stayed
+         * blank because the compositor kept its old damage. */
+        if(oldW != (int)data->w || oldH != (int)data->h)
+            [self markFullSceneDirty];
     }
 
     int len = 0;

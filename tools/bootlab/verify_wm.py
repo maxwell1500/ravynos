@@ -651,6 +651,9 @@ def main():
                          "zoomed window to --shot (traffic-light geometry)")
     ap.add_argument("--shot", default=os.path.join(WORK, "zoom.ppm"),
                     help="screendump path for --only-zoom")
+    ap.add_argument("--settle", type=float, default=0.0,
+                    help="seconds to wait after the zoom click before sampling "
+                         "and dumping")
     ap.add_argument("--only-dock", action="store_true",
                     help="just boot, then click along the Dock strip and report "
                          "which tile views received the click")
@@ -752,14 +755,18 @@ def main():
     # CocoaProbe open test forks an AppKit process at boot and competes for
     # the single TCG vCPU), and the loop used to fall through silently:
     # "Filer window is up" printed even when the marker never came.
-    end = time.time() + 420.0
+    # Boot time varies by minutes between identical images, so let the caller
+    # stretch the window wait (VRV_WINDOW_WAIT) instead of failing the run.
+    window_wait = float(os.environ.get("VRV_WINDOW_WAIT", "420"))
+    end = time.time() + window_wait
     while time.time() < end and not sniffer.text_has("PRESENT front=com.ravynos.Filer"):
         if proc.poll() is not None:
             sys.exit("qemu exited while waiting for the Filer window")
         time.sleep(1.0)
     if not sniffer.text_has("PRESENT front=com.ravynos.Filer"):
         proc.terminate()
-        sys.exit("Filer window never became PRESENT (waited 420s after mbw-up)")
+        sys.exit("Filer window never became PRESENT (waited %ds after mbw-up)"
+                 % int(window_wait))
     print("   Filer window is up; starting checks", flush=True)
     time.sleep(1.0)
     res = Results()
@@ -835,11 +842,28 @@ def main():
             # The green control sits third from the left, same baseline as the
             # yellow one --only-min aims at.
             g.click_at(f["fx"] + 65, f["fy"] + f["fh"] - 16)
-            time.sleep(3.0)
-            evs, frames, _, _ = sniffer.snapshot()
-            fl = [x for x in frames if x["app"] == "com.ravynos.Filer"
-                  and x["fw"] > 100]
-            z = fl[-1] if fl else None
+            # A dump right after the click says whether the resized surface is
+            # already painted or still blank, which the later dump cannot.
+            time.sleep(4.0)
+            g.hmp.cmd("screendump %s" % os.path.abspath(args.shot + ".early.ppm"),
+                      wait=1.5)
+            print("   early screendump: %s.early.ppm" % os.path.abspath(args.shot),
+                  flush=True)
+            if args.settle:
+                time.sleep(args.settle)
+            # The zoom lands a couple of hundred ms later as a WS MODIFY; the
+            # sniffer's copy of the log lags the click, so poll instead of
+            # taking one sample and calling the frame unchanged.
+            z = None
+            end = time.time() + 12.0
+            while time.time() < end:
+                time.sleep(1.0)
+                evs, frames, _, _ = sniffer.snapshot()
+                fl = [x for x in frames if x["app"] == "com.ravynos.Filer"
+                      and x["fw"] > 100]
+                z = fl[-1] if fl else None
+                if z is not None and (z["fw"], z["fh"]) != (f["fw"], f["fh"]):
+                    break
             if z is not None:
                 res.check("green button zoomed the window",
                           (z["fw"], z["fh"]) != (f["fw"], f["fh"]),
@@ -1419,7 +1443,10 @@ def main():
                       (len(winA_ids), len(winA_ids) + len(new_ids),
                        len(new_ids)))
             if new_ids:
-                winB = [x for x in fl2 if x["win"] in new_ids][-1]
+                # A state-only MODIFY carries frame=0,0 0x0; taking it as the
+                # window's rectangle makes every geometry check read zeros.
+                real = [x for x in fl2 if x["win"] in new_ids and x["fw"] > 100]
+                winB = (real or [x for x in fl2 if x["win"] in new_ids])[-1]
                 ax, ay, aw, ah = (winA["fx"], winA["fy"],
                                   winA["fw"], winA["fh"])
                 # move B right and up so the two windows overlap partially
@@ -1438,8 +1465,18 @@ def main():
                 time.sleep(0.3)
                 g.hmp.cmd("mouse_button 0", wait=0.25)
                 time.sleep(1.0)
-                evs, frames, destroys, _ = sniffer.snapshot()
-                b = [x for x in frames if x["win"] == winB["win"]][-1]
+                # The new window's first full display costs seconds (font
+                # metrics), so its real rectangle can land after the drag.
+                end = time.time() + 20.0
+                b = None
+                while time.time() < end:
+                    evs, frames, destroys, _ = sniffer.snapshot()
+                    real = [x for x in frames if x["win"] == winB["win"]
+                            and x["fw"] > 100]
+                    b = real[-1] if real else None
+                    if b is not None and b["kind"] == "MODIFY":
+                        break
+                    time.sleep(1.0)
                 bx, by, bw, bh = b["fx"], b["fy"], b["fw"], b["fh"]
                 ox0, oy0 = max(ax, bx), max(ay, by)
                 ox1, oy1 = min(ax + aw, bx + bw), min(ay + ah, by + bh)

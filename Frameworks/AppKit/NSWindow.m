@@ -30,6 +30,8 @@
 #include <sys/types.h>
 #include <sys/mman.h>
 #include <sys/stat.h>
+#include <sys/time.h>
+#include <string.h>
 #import <CoreGraphics/CGDirectDisplay.h>
 #import <Onyx2D/O2Surface.h>
 #import <Onyx2D/O2GraphicsState.h>
@@ -613,6 +615,11 @@ static BOOL _allowsAutomaticWindowTabbing = YES;
                 usleep(5000);
         }
         if(buffer == MAP_FAILED || buffer == NULL) {
+            /* Falling back to creating the segment means the server has not
+             * published its new one yet: the client would then draw into a
+             * private segment and its pixels never reach the compositor. */
+            fprintf(stderr, "[NSWIN] shm self-create pid=%d win=%d %dx%d need=%d\n",
+                    (int)getpid(), (int)_number, w, h, (int)bufsize);
             int shmfd = shm_open([shmPath UTF8String], O_RDWR | O_CREAT, 0666);
             if(shmfd >= 0) {
                 ftruncate(shmfd, bufsize);
@@ -2345,7 +2352,17 @@ static IMP ravynPlainKeyDownIMP(void) {
 	[NSGraphicsContext setQuartzDebugMode: NO];
 
 	[self disableFlushWindow];
+    struct timeval t0, t1;
+    gettimeofday(&t0, NULL);
     [_backgroundView display];
+    gettimeofday(&t1, NULL);
+    long elapsed_ms = (t1.tv_sec - t0.tv_sec) * 1000L
+                    + (t1.tv_usec - t0.tv_usec) / 1000L;
+
+    if(elapsed_ms > 500)   /* only the pathological frames */
+        fprintf(stderr, "[NSDRAWT] pid=%d win=%d %dx%d %ld ms\n",
+                (int)getpid(), (int)_number,
+                (int)_frame.size.width, (int)_frame.size.height, elapsed_ms);
     [self enableFlushWindow];
     [self flushWindowIfNeeded];
     [pool release];
