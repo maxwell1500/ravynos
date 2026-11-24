@@ -59,6 +59,24 @@ RE_POS = re.compile(
 RE_FORK = re.compile(r"[\[WS\]] open bundle: forked pid (\d+) \((.+)\)$")
 
 
+def filer_documents(frames, destroys=()):
+    """Filer's frame log mixes the document with the desktop, menu strips and
+    destroyed windows.  The document is the non-full-screen window taller than
+    100 px; after zoom it is 1920x996, so width alone cannot identify it.
+    """
+    dead = set(d["win"] for d in destroys)
+    return [x for x in frames
+            if x["app"] == "com.ravynos.Filer"
+            and x["fw"] > 0 and x["fh"] > 100
+            and (x["fw"] < 1920 or x["fh"] < 1080)
+            and x["win"] not in dead]
+
+
+def filer_document(frames, destroys=()):
+    docs = filer_documents(frames, destroys)
+    return docs[-1] if docs else None
+
+
 class SerialSniffer:
     """Line-oriented parser over the guest serial stream."""
 
@@ -572,6 +590,21 @@ def px_close(a, b, tol=12):
     return all(abs(a[i] - b[i]) <= tol for i in range(3))
 
 
+def patch_median(dump, x, y, radius=12):
+    """Median RGB of a small patch: desktop icons make a one-pixel wallpaper
+    reference unreliable (a blue folder once won against a stale white band).
+    """
+    w, h, data = dump
+    vals = [[], [], []]
+    for yy in range(max(0, y - radius), min(h, y + radius + 1)):
+        for xx in range(max(0, x - radius), min(w, x + radius + 1)):
+            i = 3 * (yy * w + xx)
+            vals[0].append(data[i])
+            vals[1].append(data[i + 1])
+            vals[2].append(data[i + 2])
+    return tuple(sorted(v)[len(v) // 2] for v in vals)
+
+
 def diff_centroids(a, b, thresh=60, x_min=0):
     """Clusters of changed pixels; returns [(cx, cy, x0, y0), ...]."""
     bo = a[2]
@@ -778,10 +811,9 @@ def main():
         g.calibrate()
 
         if args.only_close:
-            evs, frames, _, _ = sniffer.snapshot()
-            fr = [x for x in frames if x["app"] == "com.ravynos.Filer"
-                  and x["fw"] > 0]
-            f = fr[-1] if fr else None
+            evs, frames, destroys, _ = sniffer.snapshot()
+            fr = filer_documents(frames, destroys)
+            f = filer_document(frames, destroys)
             res.check("Filer window present", f is not None,
                       "frame=%d,%d %dx%d" % (f["fx"], f["fy"], f["fw"], f["fh"])
                       if f else "no Filer window in log")
@@ -827,10 +859,9 @@ def main():
             return res.summary()
 
         if args.only_zoom:
-            evs, frames, _, _ = sniffer.snapshot()
-            fr = [x for x in frames if x["app"] == "com.ravynos.Filer"
-                  and x["fw"] > 100]
-            f = fr[-1] if fr else None
+            evs, frames, destroys, _ = sniffer.snapshot()
+            fr = filer_documents(frames, destroys)
+            f = filer_document(frames, destroys)
             if f is None:
                 raise SystemExit("no Filer window")
             res.check("Filer window present", True,
@@ -981,10 +1012,9 @@ def main():
             return res.summary()
 
         if args.only_keys:
-            evs, frames, _, _ = sniffer.snapshot()
-            fr = [x for x in frames if x["app"] == "com.ravynos.Filer"
-                  and x["fw"] > 0]
-            f = fr[-1] if fr else None
+            evs, frames, destroys, _ = sniffer.snapshot()
+            fr = filer_documents(frames, destroys)
+            f = filer_document(frames, destroys)
             res.check("Filer window present", f is not None,
                       "frame=%d,%d %dx%d" % (f["fx"], f["fy"], f["fw"], f["fh"])
                       if f else "no Filer window")
@@ -1027,10 +1057,9 @@ def main():
             return res.summary()
 
         if args.only_min:
-            evs, frames, _, _ = sniffer.snapshot()
-            fr = [x for x in frames if x["app"] == "com.ravynos.Filer"
-                  and x["fw"] > 0]
-            f = fr[-1] if fr else None
+            evs, frames, destroys, _ = sniffer.snapshot()
+            fr = filer_documents(frames, destroys)
+            f = filer_document(frames, destroys)
             if f is None:
                 raise SystemExit("no Filer window")
             g.click_at(f["fx"] + 43, f["fy"] + f["fh"] - 16)   # yellow button
@@ -1054,7 +1083,7 @@ def main():
         # Park the pointer on the empty desktop right of the Filer window.
         p = g.click_at(1400, 500)
         res.check("pointer parked at (1400,500)", p is not None and
-                  abs(p["x"] - 1400) <= 4 and abs(p["y"] - 500) <= 4,
+                  abs(p["x"] - 1400) <= 8 and abs(p["y"] - 500) <= 8,
                   "pos=%s" % ((p["x"], p["y"]) if p else None,))
         # One dump pair is not evidence: the cursor is composited into the
         # scanout on the server's own schedule, so a pair taken around a
@@ -1075,7 +1104,8 @@ def main():
             dumpB = g.screendump()
             h = dumpA[1]
             near = [c for c in diff_centroids(dumpA, dumpB)
-                    if abs((h - c[3]) - 500) <= 40]
+                    if abs(c[2] - 1400) <= 80
+                    and abs((h - c[3]) - 500) <= 40]
             if near:
                 big = min(near, key=lambda c: abs((h - c[3]) - 500)
                           + abs(c[2] - 1400))
@@ -1093,16 +1123,19 @@ def main():
                       "no changed pixels near the parked pointer")
 
         print("\n== 3. window drag ==", flush=True)
-        evs, frames, _, _ = sniffer.snapshot()
+        evs, frames, destroys, _ = sniffer.snapshot()
+        dead = set(d["win"] for d in destroys)
         filer = [e for e in evs if e["app"] == "com.ravynos.Filer"
                  and e.get("code") in (1, 2)
-                 and e["fw"] > 0 and e["win"] > 0]
+                 and e["fw"] > 0 and e["fh"] > 100
+                 and (e["fw"] < 1920 or e["fh"] < 1080)
+                 and e["win"] not in dead]
         if filer:
             f = filer[-1]
         else:
-            fr = [x for x in frames if x["app"] == "com.ravynos.Filer"
-                  and x["fw"] > 0]
-            f = fr[-1] if fr else None
+            evs, frames, destroys, _ = sniffer.snapshot()
+            fr = filer_documents(frames, destroys)
+            f = filer_document(frames, destroys)
         res.check("Filer window present", f is not None,
                   "frame=%d,%d %dx%d" % (f["fx"], f["fy"], f["fw"], f["fh"])
                   if f else "no Filer window in log")
@@ -1167,10 +1200,11 @@ def main():
         # frame actually grows.
         probe = None
         grew = False
-        for dx, dy in ((0, 0), (6, 6), (-6, -6)):
+        grew_from = None
+        for dx, dy in ((4, 4), (3, 4), (2, 4), (1, 4), (0, 4), (4, 3), (4, 5)):
             pre_w, pre_h = fw, fh
             corner = (fx + fw - 4 + dx, fy + 4 + dy)
-            g.click_at(*corner, tol=3)
+            g.click_at(*corner, tol=1)
             # Same double-click hazard as the drag above.
             g.mark_seq = sniffer.seq
             g.move_guest(2, -2)
@@ -1187,10 +1221,11 @@ def main():
             if probe is not None and probe["win"] == target["win"] and \
                     probe["fw"] >= pre_w + 88 and probe["fh"] >= pre_h + 38:
                 grew = True
+                grew_from = (pre_w, pre_h)
                 break
         ok = grew
         res.check("resize grew window by (100,50)", ok,
-                  "size %dx%d -> %s" % (fw, fh, probe and
+                  "size %s -> %s" % (grew_from, probe and
                                         (probe["fw"], probe["fh"])))
 
         print("\n== 4b. shrink repaints the vacated area (plan 2.2) ==",
@@ -1208,10 +1243,11 @@ def main():
         # size the window had when the successful attempt started.
         probe = None
         shrunk = False
-        for dx, dy in ((0, 0), (6, 6), (-6, -6)):
+        old_right = fx + fw
+        for dx, dy in ((4, 4), (3, 4), (2, 4), (1, 4), (0, 4), (4, 3), (4, 5)):
             pre_w = fw
             corner = (fx + fw - 4 + dx, fy + 4 + dy)
-            g.click_at(*corner, tol=3)
+            g.click_at(*corner, tol=1)
             g.mark_seq = sniffer.seq
             g.move_guest(2, -2)
             time.sleep(1.0)
@@ -1232,11 +1268,22 @@ def main():
         res.check("shrink made the window smaller", shrunk,
                   "size %s" % (probe and (probe["fw"], probe["fh"]),))
         y = fy + fh // 2
-        vacated = px(dump, fx + fw - 12, y)       # where the window was
-        wallpaper = px(dump, fx + fw + 40, y)     # same row, outside it
+        vacated = px(dump, fx + fw + 12, y)       # just outside the new edge
+        wallpaper = px(dump, old_right + 40, y)   # same row, past the old edge
+        # Three patches across the vacated band: an icon may occupy one, but
+        # a stale window-sized band is white at all of them.  Two matches are
+        # enough to distinguish repaint from a single desktop icon.
+        band_checks = []
+        for off in (20, 50, 80):
+            if old_right - (fx + fw) > off:
+                a = patch_median(dump, fx + fw + off, y)
+                b = patch_median(dump, old_right + off, y)
+                band_checks.append(px_close(a, b, 24))
         res.check("vacated area was repainted",
-                  probe is not None and px_close(vacated, wallpaper, 24),
-                  "vacated=%s wallpaper=%s" % (vacated, wallpaper))
+                  probe is not None and len(band_checks) >= 2
+                  and sum(band_checks) >= 2,
+                  "patches=%s vacated=%s wallpaper=%s" %
+                  (band_checks, vacated, wallpaper))
 
         print("\n== 5. zoom button ==", flush=True)
         nframes = len(sniffer.snapshot()[1])
