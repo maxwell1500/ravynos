@@ -1114,6 +1114,34 @@ BOOL VGPathAddLineTo(VGPath *self,O2Point p0, O2Point p1, BOOL subpathHasGeometr
  Given a quadratic BŽzier curve with control points (x0, y0), (x1, y1), and (x2, y2), an identical cubic BŽzier curve may be formed using the control points (x0, y0), (x0 + 2*x1, y0 + 2*y1)/3, (x2 + 2*x1, y2 + 2*y1)/3, (x2, y2)
   */
   
+
+/* How finely a Bezier is flattened.  This used to be a flat 256 per curve,
+ * which turned a 14 px traffic light into 1024 edges and a 14 px stroke into
+ * 4096: the rasterizer does heap work per edge, so one small ellipse cost
+ * most of a second and a 764x535 title bar cost 38.  One segment per user
+ * unit of control-polygon length keeps the error far below a pixel at the
+ * sizes this system draws (a radius-7 quarter arc with 6 segments is off by
+ * 0.06 px) and stays conservative under a 1:1 device transform. */
+static int VGSegmentCountForCurve(O2Point p0, O2Point p1, O2Point p2, O2Point p3)
+{
+	O2Point points[4] = { p0, p1, p2, p3 };
+	O2Float length = 0.0f;
+	int i;
+
+	for(i = 1; i < 4; i++) {
+		O2Float dx = points[i].x - points[i-1].x;
+		O2Float dy = points[i].y - points[i-1].y;
+		length += sqrtf(dx*dx + dy*dy);
+	}
+
+	int segments = (int)(length + 0.5f);
+	if(segments < 4)
+		segments = 4;
+	if(segments > 256)
+		segments = 256;
+	return segments;
+}
+
 BOOL VGPathAddQuadTo(VGPath *self,O2Point p0, O2Point p1, O2Point p2, BOOL subpathHasGeometry){
 	if(Vector2IsEqual(p0,p1) && Vector2IsEqual(p0,p2))
 	{
@@ -1135,7 +1163,7 @@ BOOL VGPathAddQuadTo(VGPath *self,O2Point p0, O2Point p1, O2Point p2, BOOL subpa
 	if(!subpathHasGeometry)
 		startFlags |= START_SUBPATH;
 
-	const int segments = 256;
+	const int segments = VGSegmentCountForCurve(p0, p1, p1, p2);
 	O2Point pp = p0;
 	O2Point tp = incomingTangent;
 	unsigned int prevFlags = startFlags;
@@ -1239,7 +1267,7 @@ BOOL VGPathAddCubicTo(VGPath *self,O2Point p0, O2Point p1, O2Point p2, O2Point p
     bezier(self,p0.x,p0.y,p1.x,p1.y,p2.x,p2.y,p3.x,p3.y,&prevFlags,&pp,&tp);
 	VGPathAddEdge(self,pp, p3, tp, outgoingTangent, prevFlags, END_SEGMENT);
 #else
-	const int segments = 256;
+	const int segments = VGSegmentCountForCurve(p0, p1, p2, p3);
 	O2Point pp = p0;
 	O2Point tp = incomingTangent;
 	unsigned int prevFlags = startFlags;

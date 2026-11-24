@@ -39,7 +39,11 @@ THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR IMPLI
    _blendMode=kO2BlendModeNormal;
    _interpolationQuality=kO2InterpolationDefault;
    _shouldAntialias=YES;
-   _antialiasingQuality=64;
+   /* 64 sub-samples per pixel: the rasterizer evaluates every sample for
+    * every covered pixel, so a full-window fill cost ~700 ms and a title bar
+    * cost tens of seconds.  16 is the usual 4x4 grid and is indistinguishable
+    * at the sizes this system draws. */
+   _antialiasingQuality=16;
 	_alpha = 1.;
    return self;
 }

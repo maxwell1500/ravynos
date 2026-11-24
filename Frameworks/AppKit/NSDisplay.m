@@ -392,39 +392,49 @@ extern kern_return_t _windowServerRPC(void *data, size_t len, void *replyBuf, in
    return ret;
 }
 
--(NSArray *)fontTypefacesForFamilyName:(NSString *)familyName {
-   NSMutableArray *ret=[NSMutableArray array];
-   NSEnumerator   *next=[O2FontKnownFontNames() objectEnumerator];
-   NSString       *name;
-   NSString       *normalizedFamily=[[familyName stringByReplacingOccurrencesOfString:@" " withString:@""] lowercaseString];
+/* One pass over every known face, grouped by family.  Building it per call
+ * made NSFontManager's family table quadratic over ~1000 names: the first
+ * bold title bar of a process spent ~21 s inside it under TCG. */
+static NSDictionary *sTypefacesByFamily=nil;
 
-   /* Same reasoning as -allFontFamilyNames: no fontconfig. */
++(NSDictionary *)typefacesByFamily {
+   if(sTypefacesByFamily!=nil)
+    return sTypefacesByFamily;
+
+   NSMutableDictionary *ret=[NSMutableDictionary dictionary];
+   NSEnumerator        *next=[O2FontKnownFontNames() objectEnumerator];
+   NSString            *name;
+
    while((name=[next nextObject])!=nil){
-    NSString        *traitName;
-    NSFontTraitMask  traits=0;
     NSRange          dash=[name rangeOfString:@"-"];
     NSString        *familyPart=(dash.location==NSNotFound)?name:[name substringToIndex:dash.location];
     NSString        *normalizedPart=[[familyPart stringByReplacingOccurrencesOfString:@" " withString:@""] lowercaseString];
+    NSString        *traitName;
+    NSFontTraitMask  traits=0;
+    NSMutableArray  *list=[ret objectForKey:normalizedPart];
 
-    /* Match the family part case- and space-insensitively: Gecko asks for
-     * "Hiragino Kaku Gothic Pro" while the face is registered as
-     * "HiraginoKakuGothicPro-W3".  A face with no dash is the regular
-     * face of its family ("Arial", "Helvetica", "Monaco", "System"). */
-    if(![normalizedPart isEqualToString:normalizedFamily])
-     continue;
-
+    if(list==nil){
+     list=[NSMutableArray array];
+     [ret setObject:list forKey:normalizedPart];
+    }
     traitName=(dash.location==NSNotFound)?@"Regular":[name substringFromIndex:dash.location+1];
-
     if([traitName rangeOfString:@"Bold"].location!=NSNotFound)
      traits|=NSBoldFontMask;
     if([traitName rangeOfString:@"Italic"].location!=NSNotFound ||
        [traitName rangeOfString:@"Oblique"].location!=NSNotFound)
      traits|=NSItalicFontMask;
-
-    [ret addObject:[[[NSFontTypeface alloc] initWithName:name traitName:traitName traits:traits] autorelease]];
+    [list addObject:[[[NSFontTypeface alloc] initWithName:name traitName:traitName traits:traits] autorelease]];
    }
 
-   return ret;
+   sTypefacesByFamily=[[NSDictionary alloc] initWithDictionary:ret];
+   return sTypefacesByFamily;
+}
+
+-(NSArray *)fontTypefacesForFamilyName:(NSString *)familyName {
+   NSString *normalizedFamily=[[familyName stringByReplacingOccurrencesOfString:@" " withString:@""] lowercaseString];
+   NSArray  *hit=[[NSDisplay typefacesByFamily] objectForKey:normalizedFamily];
+
+   return (hit!=nil)?hit:[NSArray array];
 }
 
 -(float)scrollerWidth {

@@ -86,6 +86,17 @@ typedef void (*O2WriteCoverage_argb8u)(O2Surface *surface, O2Surface *mask, O2Pa
     int _edgeCapacity;
     Edge **_edges;
     Edge **_sortCache;
+    /* Edges are carved out of fixed chunks: a fill of a 14 px ellipse used to
+     * allocate and free ~4000 Edges (plus one sample array each), and the
+     * allocator cost more than the rasterizing.  Chunks are never moved, so
+     * the Edge pointers in _edges stay valid. */
+    Edge **_edgeChunks;
+    int _edgeChunkCount;
+    int _edgeChunksUsed;
+    /* Sample arrays for the active edges, bump-allocated per fill. */
+    O2Float *_sampleStorage;
+    int _samplesUsed;
+    int _samplesCapacity;
 
     int *_winding;
     int *_increase;

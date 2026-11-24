@@ -21,6 +21,7 @@
  * THE USE OR OTHER DEALINGS IN THE MATERIALS.
  */
 #include <sys/param.h>
+#include <math.h>
 #import <Onyx2D/O2Context_builtin.h>
 #import <Onyx2D/O2MutablePath.h>
 #import <Onyx2D/O2Image.h>
@@ -41,6 +42,7 @@
 #import <Onyx2D/O2Shading.h>
 
 #define MAX_SAMPLES     COVERAGE_MULTIPLIER
+#define O2_EDGE_CHUNK   1024
 
 void O2DContextClipAndFillEdges(O2Context_builtin *self,int fillRuleMask);
 
@@ -92,6 +94,12 @@ void O2DContextClipAndFillEdges(O2Context_builtin *self,int fillRuleMask);
    _edgeCapacity=256;
    _edges=NSZoneMalloc(NULL,self->_edgeCapacity*sizeof(Edge *));
    _sortCache=NSZoneMalloc(NULL,(self->_edgeCapacity/2 + 1)*sizeof(Edge *));
+   _edgeChunks=NULL;
+   _edgeChunkCount=0;
+   _edgeChunksUsed=0;
+   _sampleStorage=NULL;
+   _samplesUsed=0;
+   _samplesCapacity=0;
    
    sampleSizeShift=0;
    numSamples=0;
@@ -122,13 +130,16 @@ void O2DContextClipAndFillEdges(O2Context_builtin *self,int fillRuleMask);
    [_clipContext release];
    [_paint release];
    
-   if(_edges!=NULL){
+   if(_edgeChunks!=NULL){
     int i;
-    for(i=0;i<_edgeCount;i++)
-     NSZoneFree(NULL,_edges[i]);
-
-    NSZoneFree(NULL,_edges);
+    for(i=0;i<self->_edgeChunkCount;i++)
+     NSZoneFree(NULL,self->_edgeChunks[i]);
+    NSZoneFree(NULL,self->_edgeChunks);
    }
+   if(_sampleStorage!=NULL)
+    NSZoneFree(NULL,_sampleStorage);
+   if(_edges!=NULL)
+    NSZoneFree(NULL,_edges);
    if(_sortCache!=NULL)
     NSZoneFree(NULL,_sortCache);
 
@@ -521,11 +532,11 @@ void O2RasterizerSetViewport(O2Context_builtin *self,int x,int y,int width,int h
 }
 
 void O2RasterizerClear(O2Context_builtin *self) {
-   int i;
-   for(i=0;i<self->_edgeCount;i++)
-    NSZoneFree(NULL,self->_edges[i]);
-    
-   self->_edgeCount=0;   
+   /* The edge chunks and the sample block are reused; only the counters
+    * reset, so a fill costs no allocation at all. */
+   self->_edgeCount=0;
+   self->_edgeChunksUsed=0;
+   self->_samplesUsed=0;
 }
 
 void O2DContextAddEdge(O2Context_builtin *self,const O2Point v0, const O2Point v1) {
@@ -541,12 +552,25 @@ void O2DContextAddEdge(O2Context_builtin *self,const O2Point v0, const O2Point v
     if(v0.y>=MaxY && v1.y>=MaxY) // ignore above maxy
      return;
          
-	Edge *edge=NSZoneMalloc(NULL,sizeof(Edge));
     if(self->_edgeCount+1>=self->_edgeCapacity){
      self->_edgeCapacity*=2;
      self->_edges=NSZoneRealloc(NULL,self->_edges,self->_edgeCapacity*sizeof(Edge *));
      self->_sortCache=NSZoneRealloc(NULL,self->_sortCache,(self->_edgeCapacity/2 + 1)*sizeof(Edge *));
     }
+
+    /* A chunk is never moved, so Edge pointers handed out stay valid. */
+    if(self->_edgeChunksUsed>=self->_edgeChunkCount*O2_EDGE_CHUNK){
+     int chunk=self->_edgeChunksUsed/O2_EDGE_CHUNK;
+     if(chunk>=self->_edgeChunkCount){
+      self->_edgeChunks=NSZoneRealloc(NULL,self->_edgeChunks,
+          (chunk+1)*sizeof(Edge *));
+      self->_edgeChunks[chunk]=NSZoneMalloc(NULL,O2_EDGE_CHUNK*sizeof(Edge));
+      self->_edgeChunkCount=chunk+1;
+     }
+    }
+    Edge *edge=&self->_edgeChunks[self->_edgeChunksUsed/O2_EDGE_CHUNK]
+                            [self->_edgeChunksUsed%O2_EDGE_CHUNK];
+    self->_edgeChunksUsed++;
     self->_edges[self->_edgeCount]=edge;
     self->_edgeCount++;
     
@@ -867,7 +891,11 @@ ONYX2D_STATIC_INLINE void initEdgeForAET(O2Context_builtin *self,Edge *edge,int 
    O2Float minx=RI_MIN(autosx,autoex);
       
    edge->minx = MAX(self->_vpx,minx);
-   edge->samples=NSZoneMalloc(NULL,sizeof(O2Float)*self->numSamples);
+   /* Slice the block sized by O2DContextFillEdgesOnSurface.  It must not grow
+    * here: realloc would move the block while the edges already activated
+    * still point into it. */
+   edge->samples=self->_sampleStorage+self->_samplesUsed;
+   self->_samplesUsed+=self->numSamples;
    
    O2Float *pre=edge->samples;
    int      i,numberOfSamples=self->numSamples;
@@ -907,7 +935,7 @@ ONYX2D_STATIC_INLINE void incrementEdgeForAET(Edge *edge,int vpx){
 }
 
 ONYX2D_STATIC_INLINE void removeEdgeFromAET(Edge *edge){
-   NSZoneFree(NULL,edge->samples);
+   (void)edge;   /* samples belong to the context's block */
 }
 
 typedef struct CoverageNode {
@@ -929,6 +957,38 @@ void O2DContextFillEdgesOnSurface(O2Context_builtin *self,O2Surface *surface,O2I
    int ylimit=self->_vpy+self->_vpheight;
    int xlimit=self->_vpx+self->_vpwidth;
 
+   /* Scan only the path's own vertical extent, clipped to the viewport.
+    * Starting at the viewport top made every primitive cost the whole
+    * surface height: filling one 14 px traffic light in a 996 px window
+    * walked ~1000 scanlines, and a title bar took tens of seconds.  The
+    * edges are sorted by their top, so edges[0] is the highest. */
+   /* One sample array per edge, carved from one block: growing it later would
+    * move memory the already-activated edges point into. */
+   self->_samplesUsed=0;
+   if(edgeCount>0 && self->numSamples>0){
+    int needed=edgeCount*self->numSamples;
+    if(needed>self->_samplesCapacity){
+     self->_samplesCapacity=needed;
+     self->_sampleStorage=NSZoneRealloc(NULL,self->_sampleStorage,(size_t)needed*sizeof(O2Float));
+    }
+    if(self->_sampleStorage==NULL)
+     return;                 /* nothing can be rasterized without samples */
+   }
+
+   int scanYStart=self->_vpy;
+   int scanYEnd=ylimit;
+   if(edgeCount>0){
+    int bottom=(int)ceilf(edges[0]->v1.y);
+    if((int)floorf(edges[0]->v0.y)>scanYStart)
+     scanYStart=(int)floorf(edges[0]->v0.y);
+    for(int i=1;i<edgeCount;i++){
+     if((int)ceilf(edges[i]->v1.y)>bottom)
+      bottom=(int)ceilf(edges[i]->v1.y);
+    }
+    if(bottom<scanYEnd)
+     scanYEnd=bottom;
+   }
+
    Edge *activeRoot=NULL;
    int nextAvailableEdge=0;
 
@@ -940,7 +1000,7 @@ void O2DContextFillEdgesOnSurface(O2Context_builtin *self,O2Surface *surface,O2I
    int  totalActiveEdges=0;
    int  totalActiveVerticalEdgesFullCoverage=0;
    
-   for(scany=self->_vpy;scany<ylimit;scany++){
+   for(scany=scanYStart;scany<scanYEnd;scany++){
     Edge *edge,*previous=NULL;
     int   unchangedActiveEdges=1;
     
@@ -1232,6 +1292,7 @@ void O2DContextFillEdgesOnSurface(O2Context_builtin *self,O2Surface *surface,O2I
     next=node->next;
     NSZoneFree(NULL,node);    
    }
+
 }
 
 void O2DContextClipAndFillEdges(O2Context_builtin *self,int fillRuleMask){

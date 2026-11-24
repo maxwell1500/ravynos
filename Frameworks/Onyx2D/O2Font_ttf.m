@@ -216,7 +216,15 @@ BOOL O2FontRegisterFontAtPath(NSString *path) {
          /* Inter.ttc alone is ~10 MB and enumerating a collection face by face
           * stalls the guest for seconds under TCG; the individual Inter-*.ttf
           * files in TTF/ already cover every face NSFontManager asks for. */
-         [O2Font_ttf registerFontFileAtPath:full];
+         /* Name the face from its file name and do not open it.  FT_New_Face
+          * for every installed file cost ~26 s once per process under TCG,
+          * and every app paid it on its first text draw -- the bulk of a
+          * window's first title bar.  These files use the PostScript naming
+          * convention, and a lookup this map misses still falls back to
+          * fontconfig in O2Font_FT. */
+         NSString *base = [[full lastPathComponent] stringByDeletingPathExtension];
+         if([base length] > 0 && [sFontPathByName objectForKey:base] == nil)
+            [sFontPathByName setObject:full forKey:base];
       }
    }
 #endif
