@@ -178,17 +178,17 @@ static void drawFreeTypeBitmap(O2Context_builtin_FT *self,O2Surface *surface,FT_
    
    O2PaintRelease(paint);
    
-   int     glyphAdvances[count];
-   O2Float unitsPerEm=O2FontGetUnitsPerEm(font);
-   
-   O2FontGetGlyphAdvances(font,glyphs,count,glyphAdvances);
-   
    O2Float total=0;
-   
-   for(i=0;i<count;i++)
-    total+=glyphAdvances[i];
-    
-   total=(total/O2FontGetUnitsPerEm(font))*gState->_pointSize;
+   if(advances != NULL){
+     for(i=0;i<count;i++)
+      total+=advances[i].width;
+   } else {
+     int glyphAdvances[count];
+     O2Float unitsPerEm=O2FontGetUnitsPerEm(font);
+     O2FontGetGlyphAdvances(font,glyphs,count,glyphAdvances);
+     for(i=0;i<count;i++)
+      total+=(glyphAdvances[i]/unitsPerEm)*gState->_pointSize;
+   }
    
    //FIXME: _textTransform no longer exists--are these lines still needed?
    //O2ContextCurrentGState(self)->_textTransform.tx+=total;
