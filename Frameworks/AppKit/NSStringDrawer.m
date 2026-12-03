@@ -32,29 +32,69 @@ const float NSStringDrawerLargeDimension=1000000.;
     _textContainer=[[NSTextContainer alloc] init];
     [_textStorage addLayoutManager:_layoutManager];
     [_layoutManager addTextContainer:_textContainer];
+    // Memoized last-loaded state — no calls yet.
+    _lastPlainString=nil;
+    _lastPlainAttributes=nil;
+    _plainValid=NO;
+    _lastAstring=nil;
+    _attrValid=NO;
    }
    return self;
+}
+
+-(void)_preparePlainString:(NSString *)string withAttributes:(NSDictionary *)attributes inSize:(NSSize)size {
+   if (_plainValid && string != nil && [string isEqual:_lastPlainString]
+       && (_lastPlainAttributes == attributes || [attributes isEqual:_lastPlainAttributes])
+       && _lastPlainContainerSize.width == size.width && _lastPlainContainerSize.height == size.height) {
+       return;
+   }
+   _plainValid = NO;
+   _attrValid = NO;
+   [_textContainer setContainerSize:size];
+   [_textStorage beginEditing];
+   [_textStorage replaceCharactersInRange:NSMakeRange(0,[_textStorage length]) withString:string];
+   [_textStorage setAttributes:attributes range:NSMakeRange(0,[_textStorage length])];
+   [_textStorage endEditing];
+   if (_lastPlainString != string) {
+       [_lastPlainString release];
+       _lastPlainString = [string copy];
+   }
+   if (_lastPlainAttributes != attributes) {
+       [_lastPlainAttributes release];
+       _lastPlainAttributes = [attributes copy];
+   }
+   _lastPlainContainerSize = size;
+   _plainValid = (string != nil);
+}
+
+-(void)_prepareAttributedString:(NSAttributedString *)astring inSize:(NSSize)size {
+   if (_attrValid && astring != nil && _lastAstring == astring
+       && _lastAttrContainerSize.width == size.width && _lastAttrContainerSize.height == size.height) {
+       return;
+   }
+   _plainValid = NO;
+   _attrValid = NO;
+   [_textContainer setContainerSize:size];
+   [_textStorage setAttributedString:astring];
+   if (_lastAstring != astring) {
+       [_lastAstring release];
+       _lastAstring = [astring retain];
+   }
+   _lastAttrContainerSize = size;
+   _attrValid = (astring != nil);
 }
 
 -(NSSize)sizeOfString:(NSString *)string withAttributes:(NSDictionary *)attributes  inSize:(NSSize)maxSize {
    if(maxSize.width==NSZeroSize.width && maxSize.height==NSZeroSize.height)
     maxSize=NSMakeSize(NSStringDrawerLargeDimension,NSStringDrawerLargeDimension);
-   [_textContainer setContainerSize:maxSize];
-   [_textStorage beginEditing];
-   [_textStorage replaceCharactersInRange:NSMakeRange(0,[_textStorage length]) withString:string];
-   [_textStorage setAttributes:attributes range:NSMakeRange(0,[_textStorage length])];
-   [_textStorage endEditing];
+   [self _preparePlainString:string withAttributes:attributes inSize:maxSize];
    return [_layoutManager usedRectForTextContainer:_textContainer].size;
 }
 
 -(void)drawString:(NSString *)string withAttributes:(NSDictionary *)attributes inRect:(NSRect)rect {
    NSRange glyphRange;
 
-   [_textContainer setContainerSize:rect.size];
-   [_textStorage beginEditing];
-   [_textStorage replaceCharactersInRange:NSMakeRange(0,[_textStorage length]) withString:string];
-   [_textStorage setAttributes:attributes range:NSMakeRange(0,[_textStorage length])];
-   [_textStorage endEditing];
+   [self _preparePlainString:string withAttributes:attributes inSize:rect.size];
 
    glyphRange=[_layoutManager glyphRangeForTextContainer:_textContainer];
     
@@ -67,11 +107,7 @@ const float NSStringDrawerLargeDimension=1000000.;
 
    if(maxSize.width==NSZeroSize.width && maxSize.height==NSZeroSize.height)
     maxSize=NSMakeSize(NSStringDrawerLargeDimension,NSStringDrawerLargeDimension);
-   [_textContainer setContainerSize:maxSize];
-   [_textStorage beginEditing];
-   [_textStorage replaceCharactersInRange:NSMakeRange(0,[_textStorage length]) withString:string];
-   [_textStorage setAttributes:attributes range:NSMakeRange(0,[_textStorage length])];
-   [_textStorage endEditing];
+   [self _preparePlainString:string withAttributes:attributes inSize:maxSize];
 
    glyphRange=[_layoutManager glyphRangeForTextContainer:_textContainer];
    [_layoutManager drawBackgroundForGlyphRange:glyphRange atPoint:point];
@@ -81,16 +117,14 @@ const float NSStringDrawerLargeDimension=1000000.;
 -(NSSize)sizeOfAttributedString:(NSAttributedString *)astring inSize:(NSSize)maxSize {
    if(maxSize.width==NSZeroSize.width && maxSize.height==NSZeroSize.height)
     maxSize=NSMakeSize(NSStringDrawerLargeDimension,NSStringDrawerLargeDimension);
-   [_textContainer setContainerSize:maxSize];
-   [_textStorage setAttributedString:astring];
+   [self _prepareAttributedString:astring inSize:maxSize];
    return [_layoutManager usedRectForTextContainer:_textContainer].size;
 }
 
 -(void)drawAttributedString:(NSAttributedString *)astring inRect:(NSRect)rect {
    NSRange glyphRange;
 
-   [_textContainer setContainerSize:rect.size];
-   [_textStorage setAttributedString:astring];
+   [self _prepareAttributedString:astring inSize:rect.size];
 
    glyphRange=[_layoutManager glyphRangeForTextContainer:_textContainer];
    [_layoutManager drawBackgroundForGlyphRange:glyphRange atPoint:rect.origin];
@@ -102,12 +136,21 @@ const float NSStringDrawerLargeDimension=1000000.;
 
    if(maxSize.width==NSZeroSize.width && maxSize.height==NSZeroSize.height)
     maxSize=NSMakeSize(NSStringDrawerLargeDimension,NSStringDrawerLargeDimension);
-   [_textContainer setContainerSize:maxSize];
-   [_textStorage setAttributedString:astring];
+   [self _prepareAttributedString:astring inSize:maxSize];
 
    glyphRange=[_layoutManager glyphRangeForTextContainer:_textContainer];
    [_layoutManager drawBackgroundForGlyphRange:glyphRange atPoint:point];
    [_layoutManager drawGlyphsForGlyphRange:glyphRange atPoint:point];
+}
+-(void)dealloc {
+   [_lastPlainString release]; _lastPlainString = nil;
+   [_lastPlainAttributes release]; _lastPlainAttributes = nil;
+   [_lastAstring release]; _lastAstring = nil;
+   [_textStorage release];
+   [_layoutManager release];
+   [_textContainer release];
+   _plainValid = NO; _attrValid = NO;
+   [super dealloc];
 }
 
 @end

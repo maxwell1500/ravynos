@@ -210,6 +210,8 @@ def main() -> int:
     ap = argparse.ArgumentParser()
     ap.add_argument("--img", default=os.path.join(WORK, "boot.img"))
     ap.add_argument("--boot-timeout", type=int, default=300)
+    ap.add_argument("--cocoa", action="store_true",
+                    help="show QEMU Cocoa window instead of running headless (-display none)")
     args = ap.parse_args()
 
     serial_path = os.path.join(WORK, "interactive_serial.log")
@@ -226,10 +228,15 @@ def main() -> int:
         baseline = None
 
     start_tcp_server()
+    launch_cmd = [
+        sys.executable, os.path.join(HERE, "launch_interactive.py"),
+        "--img", os.path.abspath(args.img),
+        "--accel", "hvf", "--cpus", "8", "--mem", "8192", "--fixtures",
+    ]
+    if not args.cocoa:
+        launch_cmd.append("--headless")
     proc = subprocess.Popen(
-        [sys.executable, os.path.join(HERE, "launch_interactive.py"),
-         "--img", os.path.abspath(args.img),
-         "--accel", "hvf", "--cpus", "8", "--mem", "8192", "--fixtures"],
+        launch_cmd,
         cwd=HERE, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
         # Own session: kill_guest must be able to reap the QEMU grandchild
         # (the wrapper's finally-block teardown does not run on SIGTERM).

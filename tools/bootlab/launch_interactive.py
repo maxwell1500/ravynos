@@ -50,6 +50,8 @@ parser.add_argument("--img", default=None, help="disk image (default: work/boot.
 parser.add_argument("--fixtures", action="store_true",
                     help="boot for the conformance fixtures: suppress the app fleet, "
                          "but do NOT mark the boot interactive (the fixture runner skips interactive boots)")
+parser.add_argument("--headless", action="store_true",
+                    help="run QEMU with -display none (no Cocoa window; overrides BOOTLAB_DISPLAY)")
 args = parser.parse_args()
 if args.img:
     IMG = os.path.abspath(args.img)
@@ -92,6 +94,7 @@ def cleanup():
 cleanup()
 shutil.copyfile(os.path.join(HERE, "assets", "vars.fd"), VARS)
 
+display = "none" if args.headless else os.environ.get("BOOTLAB_DISPLAY", "cocoa")
 qemu_cmd = [
     QEMU,
     "-machine", "q35,vmport=off",
@@ -114,14 +117,14 @@ qemu_cmd = [
     # Packet capture of the emulated link, so a driver that claims to have
     # sent something can be checked against what actually crossed the wire.
     "-vga", "std",
-    "-display", "cocoa",
+    "-display", display,
     "-vnc", "127.0.0.1:0",
     "-no-reboot",
 ]
 if accel != "tcg":
     qemu_cmd += ["-accel", accel]
 
-print("Launching QEMU with native Cocoa window and VNC (127.0.0.1:5900) [%s, %d cpu%s]..." % (accel, cpus, "s" if cpus > 1 else ""), flush=True)
+print("Launching QEMU (%s display, VNC 127.0.0.1:5900) [%s, %d cpu%s]..." % (display, accel, cpus, "s" if cpus > 1 else ""), flush=True)
 proc = subprocess.Popen(qemu_cmd)
 
 def wait_sock(p, timeout=20.0):

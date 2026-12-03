@@ -17,6 +17,14 @@ extern const float NSStringDrawerLargeDimension;
     NSTextStorage *_textStorage;
     NSLayoutManager *_layoutManager;
     NSTextContainer *_textContainer;
+    // Memoized last loaded state (see -sizeOfString:/-drawString: etc.) — identical inputs skip redundant re-layout.
+    NSString *_lastPlainString;
+    NSDictionary *_lastPlainAttributes;
+    NSSize _lastPlainContainerSize;
+    BOOL _plainValid;
+    NSAttributedString *_lastAstring;
+    NSSize _lastAttrContainerSize;
+    BOOL _attrValid;
 }
 
 + (NSStringDrawer *)sharedStringDrawer;
