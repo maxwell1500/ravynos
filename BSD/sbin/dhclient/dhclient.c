@@ -26,6 +26,7 @@
 #include <sys/ioctl.h>
 #include <sys/time.h>
 #include <net/if.h>
+#include <net/route.h>
 #include <netinet/in.h>
 #include <netinet/in_var.h>
 #include <arpa/inet.h>
@@ -372,6 +373,50 @@ main(int argc, char *argv[])
         printf(" router %s", inet_ntoa(*(struct in_addr *)&router));
     }
     printf("\n");
+
+    if (router != 0) {
+        int rs = socket(PF_ROUTE, SOCK_RAW, 0);
+        if (rs < 0) {
+            perror("dhclient: PF_ROUTE socket");
+        } else {
+            struct {
+                struct rt_msghdr rtm;
+                struct sockaddr_in dst;
+                struct sockaddr_in gw;
+                struct sockaddr_in mask;
+            } msg;
+            memset(&msg, 0, sizeof(msg));
+            msg.rtm.rtm_msglen = sizeof(msg);
+            msg.rtm.rtm_version = RTM_VERSION;
+            msg.rtm.rtm_type = RTM_ADD;
+            msg.rtm.rtm_flags = RTF_UP | RTF_GATEWAY | RTF_STATIC;
+            msg.rtm.rtm_addrs = RTA_DST | RTA_GATEWAY | RTA_NETMASK;
+            msg.rtm.rtm_pid = getpid();
+            msg.rtm.rtm_seq = 1;
+
+            msg.dst.sin_len = sizeof(msg.dst);
+            msg.dst.sin_family = AF_INET;
+            msg.gw.sin_len = sizeof(msg.gw);
+            msg.gw.sin_family = AF_INET;
+            msg.gw.sin_addr.s_addr = router;
+            msg.mask.sin_len = sizeof(msg.mask);
+            msg.mask.sin_family = AF_INET;
+
+            ssize_t wr = write(rs, &msg, sizeof(msg));
+            if (wr < 0 && errno == EEXIST) {
+                msg.rtm.rtm_type = RTM_CHANGE;
+                msg.rtm.rtm_seq = 2;
+                wr = write(rs, &msg, sizeof(msg));
+            }
+            if (wr < 0) {
+                perror("[dhclient] default route");
+            } else {
+                printf("[dhclient] default route %s ok\n",
+                       inet_ntoa(*(struct in_addr *)&router));
+            }
+            close(rs);
+        }
+    }
 
     opt = find_option(&reply, 6);
     FILE *f = fopen("/etc/resolv.conf", "w");
