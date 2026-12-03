@@ -2366,8 +2366,10 @@ static CGImageRef createImageForLayerContents(id contents) {
       [layer drawInContext:context];
    }
 
-   for(CALayer *child in [layer sublayers])
+   NSArray *sublayers = [[layer sublayers] copy];
+   for(CALayer *child in sublayers)
     [self _renderLayer:child inContext:context];
+   [sublayers release];
 
    CGContextRestoreGState(context);
 }

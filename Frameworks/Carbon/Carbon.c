@@ -165,64 +165,80 @@ ReceiveNextEvent(void)
 	carbon_unimplemented("ReceiveNextEvent");
 }
 
-void
+void *
 TISCopyCurrentASCIICapableKeyboardInputSource(void)
 {
 	carbon_unimplemented("TISCopyCurrentASCIICapableKeyboardInputSource");
+	return NULL;
 }
 
-void
+void *
 TISCopyCurrentASCIICapableKeyboardLayoutInputSource(void)
 {
 	carbon_unimplemented("TISCopyCurrentASCIICapableKeyboardLayoutInputSource");
+	return NULL;
 }
 
-void
+void *
 TISCopyCurrentKeyboardInputSource(void)
 {
 	carbon_unimplemented("TISCopyCurrentKeyboardInputSource");
+	return NULL;
 }
 
-void
+void *
 TISCopyCurrentKeyboardLayoutInputSource(void)
 {
 	carbon_unimplemented("TISCopyCurrentKeyboardLayoutInputSource");
+	return NULL;
 }
 
-void
+void *
 TISCopyInputMethodKeyboardLayoutOverride(void)
 {
 	carbon_unimplemented("TISCopyInputMethodKeyboardLayoutOverride");
+	return NULL;
 }
 
-void
-TISCopyInputSourceForLanguage(void)
+void *
+TISCopyInputSourceForLanguage(CFStringRef language)
 {
+	(void)language;
 	carbon_unimplemented("TISCopyInputSourceForLanguage");
+	return NULL;
 }
 
-void
+CFArrayRef
 TISCreateASCIICapableInputSourceList(void)
 {
 	carbon_unimplemented("TISCreateASCIICapableInputSourceList");
+	return CFArrayCreate(kCFAllocatorDefault, NULL, 0, &kCFTypeArrayCallBacks);
 }
 
-void
-TISCreateInputSourceList(void)
+CFArrayRef
+TISCreateInputSourceList(CFDictionaryRef properties, Boolean includeAllInstalled)
 {
+	(void)properties;
+	(void)includeAllInstalled;
 	carbon_unimplemented("TISCreateInputSourceList");
+	return CFArrayCreate(kCFAllocatorDefault, NULL, 0, &kCFTypeArrayCallBacks);
 }
 
-void
-TISGetInputSourceProperty(void)
+void *
+TISGetInputSourceProperty(void *inputSource, CFStringRef propertyKey)
 {
+	(void)inputSource;
+	(void)propertyKey;
 	carbon_unimplemented("TISGetInputSourceProperty");
+	return NULL;
 }
 
-void
-TISSelectInputSource(void)
+int
+TISSelectInputSource(void *inputSource)
 {
+	(void)inputSource;
 	carbon_unimplemented("TISSelectInputSource");
+	return -50;
 }
 
 void

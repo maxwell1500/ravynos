@@ -13,12 +13,20 @@ THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR IMPLI
 
 @implementation NSTextInputContext
 
+static NSTextInputContext *_currentInputContext = nil;
+
++(NSTextInputContext *)currentInputContext {
+   return _currentInputContext;
+}
+
 -initWithClient:(id)client {
    _client=[client retain];
    return self;
 }
 
 -(void)dealloc {
+   if(_currentInputContext==self)
+    _currentInputContext=nil;
    [_client release];
    [super dealloc];
 }
@@ -49,6 +57,19 @@ THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR IMPLI
            replacementRange:NSMakeRange(NSNotFound,0)];
    else if([_client respondsToSelector:@selector(unmarkText)])
     [_client unmarkText];
+}
+
+-(void)activate {
+   _currentInputContext = self;
+}
+
+-(void)deactivate {
+   if(_currentInputContext == self)
+    _currentInputContext = nil;
+   [self discardMarkedText];
+}
+
+-(void)invalidateCharacterCoordinates {
 }
 
 @end

@@ -37,6 +37,8 @@ THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR IMPLI
     id _client;
 }
 
++ (NSTextInputContext *)currentInputContext;
+
 - initWithClient:(id)client;
 
 - (id)client;
@@ -49,5 +51,8 @@ THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR IMPLI
  * through this; without it the message is fatal -- "unrecognized selector
  * sent to instance ... (no message forward handler is installed)". */
 - (void)discardMarkedText;
+- (void)activate;
+- (void)deactivate;
+- (void)invalidateCharacterCoordinates;
 
 @end

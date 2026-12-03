@@ -254,7 +254,7 @@ static NSString * const kCAGravityResizeDefault = @"resize";
 }
 
 -(NSArray *)sublayers {
-   return _sublayers;
+   return [[_sublayers retain] autorelease];
 }
 
 -(void)setSublayers:(NSArray *)sublayers {
