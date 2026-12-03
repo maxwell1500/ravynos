@@ -510,3 +510,51 @@ IOUSBHubPolicyMaker *IOUSBDevice::GetHubParent()
 {
     return _expansionData ? _expansionData->_hubPolicyMaker : NULL;
 }
+
+IOReturn IOUSBDevice::GetDeviceInformation(UInt32 *info)
+{
+    if (info)
+        *info = 0;
+    return kIOReturnSuccess;
+}
+
+UInt32 IOUSBDevice::RequestExtraPower(UInt32 type, UInt32 requestedPower)
+{
+    return 0;
+}
+
+IOReturn IOUSBDevice::ReturnExtraPower(UInt32 type, UInt32 returnedPower)
+{
+    return kIOReturnSuccess;
+}
+
+UInt32 IOUSBDevice::GetExtraPowerAllocated(UInt32 type)
+{
+    return 0;
+}
+
+bool IOUSBDevice::DoLocationOverrideAndModelMatch()
+{
+    return true;
+}
+
+void IOUSBDevice::OpenOrCloseAllInterfacePipes(bool open)
+{
+    /* Interfaces manage their own pipes on open/close. */
+}
+
+IOUSBPipeV2 *IOUSBDevice::MakePipe(const IOUSBEndpointDescriptor *ep,
+                                   IOUSBSuperSpeedEndpointCompanionDescriptor *sscd,
+                                   IOUSBInterface *interface)
+{
+    return IOUSBPipeV2::ToEndpoint(ep, sscd, this, _controller, interface);
+}
+
+void IOUSBDevice::SetAddress(USBDeviceAddress address)
+{
+    _address = address;
+}
+
+OSMetaClassDefineReservedUnused(IOUSBDevice, 17);
+OSMetaClassDefineReservedUnused(IOUSBDevice, 18);
+OSMetaClassDefineReservedUnused(IOUSBDevice, 19);

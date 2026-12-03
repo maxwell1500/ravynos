@@ -284,3 +284,123 @@ UInt16 IOUSBInterface::CalculateFullMaxPacketSize(IOUSBEndpointDescriptor *ed,
 {
     return ed ? ed->wMaxPacketSize : 0;
 }
+
+const IOUSBDescriptorHeader *IOUSBInterface::FindNextAssociatedDescriptor(const void *current, UInt8 type)
+{
+    if (!_configDesc || !_interfaceDesc) return NULL;
+    const UInt8 *base = (const UInt8 *)_configDesc;
+    UInt16 total = _configDesc->wTotalLength;
+    const UInt8 *start = current ? ((const UInt8 *)current + ((const IOUSBDescriptorHeader *)current)->bLength)
+                                 : ((const UInt8 *)_interfaceDesc + _interfaceDesc->bLength);
+    if (start < base) return NULL;
+    UInt32 off = (UInt32)(start - base);
+
+    while (off + 2 <= total) {
+        UInt8 len = base[off];
+        UInt8 dt = base[off + 1];
+        if (len < 2 || off + len > total) break;
+        if (dt == kUSBInterfaceDesc) break;
+        if (type == kUSBAnyDesc || dt == type)
+            return (const IOUSBDescriptorHeader *)(base + off);
+        off += len;
+    }
+    return NULL;
+}
+
+IOReturn IOUSBInterface::SetAlternateInterface(IOService *forClient, UInt16 alternateSetting)
+{
+    if (!_device) return kIOReturnNotAttached;
+    if (forClient != this && !isOpen(forClient)) return kIOReturnNotOpen;
+    ClosePipes();
+    IOUSBDevRequest req;
+    req.bmRequestType = 0x01;
+    req.bRequest = kUSBRqSetInterface;
+    req.wValue = alternateSetting;
+    req.wIndex = _bInterfaceNumber;
+    req.wLength = 0;
+    req.pData = NULL;
+    IOReturn err = _device->DeviceRequest(&req);
+    if (err == kIOReturnSuccess) {
+        _bAlternateSetting = (UInt8)alternateSetting;
+        CreatePipes();
+    }
+    return err;
+}
+
+UInt8 IOUSBInterface::GetConfigValue() { return _configDesc ? _configDesc->bConfigurationValue : 0; }
+IOUSBDevice *IOUSBInterface::GetDevice() { return _device; }
+UInt8 IOUSBInterface::GetInterfaceNumber() { return _bInterfaceNumber; }
+UInt8 IOUSBInterface::GetAlternateSetting() { return _bAlternateSetting; }
+UInt8 IOUSBInterface::GetNumEndpoints() { return _bNumEndpoints; }
+UInt8 IOUSBInterface::GetInterfaceClass() { return _bInterfaceClass; }
+UInt8 IOUSBInterface::GetInterfaceSubClass() { return _bInterfaceSubClass; }
+UInt8 IOUSBInterface::GetInterfaceProtocol() { return _bInterfaceProtocol; }
+UInt8 IOUSBInterface::GetInterfaceStringIndex() { return _iInterface; }
+
+IOReturn IOUSBInterface::GetEndpointProperties(UInt8 alternateSetting, UInt8 endpointNumber, UInt8 direction,
+                                               UInt8 *transferType, UInt16 *maxPacketSize, UInt8 *interval)
+{
+    if (!_configDesc) return kIOReturnNotFound;
+    const UInt8 *base = (const UInt8 *)_configDesc;
+    UInt16 total = _configDesc->wTotalLength;
+    UInt32 off = 0;
+    bool inTargetAlt = false;
+
+    while (off + 2 <= total) {
+        UInt8 len = base[off];
+        UInt8 dt = base[off + 1];
+        if (len < 2 || off + len > total) break;
+        if (dt == kUSBInterfaceDesc && len >= sizeof(IOUSBInterfaceDescriptor)) {
+            const IOUSBInterfaceDescriptor *ifd = (const IOUSBInterfaceDescriptor *)(base + off);
+            inTargetAlt = (ifd->bInterfaceNumber == _bInterfaceNumber && ifd->bAlternateSetting == alternateSetting);
+        } else if (inTargetAlt && dt == kUSBEndpointDesc && len >= sizeof(IOUSBEndpointDescriptor)) {
+            const IOUSBEndpointDescriptor *ep = (const IOUSBEndpointDescriptor *)(base + off);
+            UInt8 epDir = (ep->bEndpointAddress & 0x80) ? kUSBIn : kUSBOut;
+            UInt8 epNum = ep->bEndpointAddress & 0x0F;
+            if (epNum == endpointNumber && epDir == direction) {
+                if (transferType) *transferType = ep->bmAttributes & 0x03;
+                if (maxPacketSize) *maxPacketSize = ep->wMaxPacketSize;
+                if (interval) *interval = ep->bInterval;
+                return kIOReturnSuccess;
+            }
+        }
+        off += len;
+    }
+    return kIOReturnNotFound;
+}
+
+IOReturn IOUSBInterface::GetEndpointPropertiesV3(IOUSBEndpointProperties *endpointProperties)
+{
+    if (!endpointProperties) return kIOReturnBadArgument;
+    return GetEndpointProperties(endpointProperties->bAlternateSetting,
+                                 endpointProperties->bEndpointNumber,
+                                 endpointProperties->bDirection,
+                                 &endpointProperties->bTransferType,
+                                 &endpointProperties->wMaxPacketSize,
+                                 &endpointProperties->bInterval);
+}
+
+IOReturn IOUSBInterface::RememberStreams(void) { return kIOReturnSuccess; }
+IOReturn IOUSBInterface::RecreateStreams(void) { return kIOReturnSuccess; }
+void IOUSBInterface::UnlinkPipes(void) { ClosePipes(); }
+void IOUSBInterface::ReopenPipes(void) { CreatePipes(); }
+
+IOReturn IOUSBInterface::GetInterfaceStatus(USBStatus *status)
+{
+    if (status) *status = 0;
+    return kIOReturnSuccess;
+}
+
+IOReturn IOUSBInterface::SetFunctionSuspendFeature(UInt8 options) { return kIOReturnUnsupported; }
+IOReturn IOUSBInterface::EnableRemoteWake(bool enable) { return kIOReturnUnsupported; }
+
+OSMetaClassDefineReservedUnused(IOUSBInterface, 10);
+OSMetaClassDefineReservedUnused(IOUSBInterface, 11);
+OSMetaClassDefineReservedUnused(IOUSBInterface, 12);
+OSMetaClassDefineReservedUnused(IOUSBInterface, 13);
+OSMetaClassDefineReservedUnused(IOUSBInterface, 14);
+OSMetaClassDefineReservedUnused(IOUSBInterface, 15);
+OSMetaClassDefineReservedUnused(IOUSBInterface, 16);
+OSMetaClassDefineReservedUnused(IOUSBInterface, 17);
+OSMetaClassDefineReservedUnused(IOUSBInterface, 18);
+OSMetaClassDefineReservedUnused(IOUSBInterface, 19);
