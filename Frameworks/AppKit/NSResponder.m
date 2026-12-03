@@ -97,7 +97,7 @@ static NSMapTable *sUserActivityByResponder = NULL;
  * -interpretKeyEvents: found no -insertText: on the receiver and dropped every
  * printable key. */
 -(void)insertText:(id)string {
-    if([self conformsToProtocol:@protocol(NSTextInputClient)])
+    if([self respondsToSelector:@selector(insertText:replacementRange:)])
         [self insertText:string replacementRange:NSMakeRange(NSNotFound,0)];
     else if([_nextResponder respondsToSelector:@selector(insertText:)])
         [_nextResponder insertText:string];
