@@ -52,6 +52,9 @@
 #include <libkern/c++/OSSharedPtr.h>
 #include <libkern/crypto/sha1.h>
 #include <libkern/OSAtomic.h>
+#if defined(__x86_64__)
+#include <architecture/i386/pio.h>
+#endif
 
 #if defined(__arm64__)
 #include <arm64/tlb.h>
@@ -390,10 +393,113 @@ IOPlatformExpert::sleepKernel(void)
 #endif
 }
 
+#if defined(__x86_64__)
+static inline uint8_t
+cmos_read(uint8_t reg)
+{
+	outb(0x70, reg);
+	return inb(0x71);
+}
+
+static inline uint8_t
+bcd_to_bin(uint8_t val)
+{
+	return (uint8_t)((val & 0x0F) + ((val >> 4) * 10));
+}
+
+static bool
+is_leap_year(int year)
+{
+	return (year % 4 == 0 && year % 100 != 0) || (year % 400 == 0);
+}
+#endif
+
 long
 IOPlatformExpert::getGMTTimeOfDay(void)
 {
+#if defined(__x86_64__)
+	uint8_t sec = 0, min = 0, hour = 0, day = 0, mon = 0, yr = 0, cent = 0, regB = 0;
+	uint8_t sec2 = 0, min2 = 0, hour2 = 0, day2 = 0, mon2 = 0, yr2 = 0, cent2 = 0;
+
+	for (int attempt = 0; attempt < 8; attempt++) {
+		for (int spin = 0; spin < 100000; spin++) {
+			if ((cmos_read(0x0A) & 0x80) == 0) {
+				break;
+			}
+		}
+		sec  = cmos_read(0x00);
+		min  = cmos_read(0x02);
+		hour = cmos_read(0x04);
+		day  = cmos_read(0x07);
+		mon  = cmos_read(0x08);
+		yr   = cmos_read(0x09);
+		cent = cmos_read(0x32);
+		regB = cmos_read(0x0B);
+
+		for (int spin = 0; spin < 100000; spin++) {
+			if ((cmos_read(0x0A) & 0x80) == 0) {
+				break;
+			}
+		}
+		sec2  = cmos_read(0x00);
+		min2  = cmos_read(0x02);
+		hour2 = cmos_read(0x04);
+		day2  = cmos_read(0x07);
+		mon2  = cmos_read(0x08);
+		yr2   = cmos_read(0x09);
+		cent2 = cmos_read(0x32);
+
+		if (sec == sec2 && min == min2 && hour == hour2 &&
+		    day == day2 && mon == mon2 && yr == yr2 && cent == cent2) {
+			break;
+		}
+	}
+
+	bool is_pm = (hour & 0x80) != 0;
+	if (!(regB & 0x04)) {
+		sec  = bcd_to_bin(sec);
+		min  = bcd_to_bin(min);
+		hour = bcd_to_bin(hour & 0x7F);
+		day  = bcd_to_bin(day);
+		mon  = bcd_to_bin(mon);
+		yr   = bcd_to_bin(yr);
+		if (cent != 0 && cent != 0xFF) {
+			cent = bcd_to_bin(cent);
+		}
+	} else {
+		hour &= 0x7F;
+	}
+
+	if (!(regB & 0x02)) {
+		hour = (uint8_t)((hour % 12) + (is_pm ? 12 : 0));
+	}
+
+	if (cent == 0 || cent == 0xFF) {
+		cent = 20;
+	}
+
+	int year = (int)cent * 100 + (int)yr;
+	if (year < 1970 || mon < 1 || mon > 12 || day < 1 || day > 31) {
+		return 0;
+	}
+
+	static const int mdays[12] = { 31, 28, 31, 30, 31, 30, 31, 31, 30, 31, 30, 31 };
+	long days = 0;
+	for (int y = 1970; y < year; y++) {
+		days += is_leap_year(y) ? 366 : 365;
+	}
+	for (int m = 1; m < (int)mon; m++) {
+		days += mdays[m - 1];
+		if (m == 2 && is_leap_year(year)) {
+			days += 1;
+		}
+	}
+	days += (long)day - 1;
+
+	return days * 86400L + (long)hour * 3600L + (long)min * 60L + (long)sec;
+#else
 	return 0;
+#endif
 }
 
 void
