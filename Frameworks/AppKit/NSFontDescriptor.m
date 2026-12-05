@@ -59,10 +59,10 @@ NSString * const NSFontSlantTrait = @"NSFontSlantTrait";
    return [[[self allocWithZone:NULL] initWithFontAttributes:attributes] autorelease];
 }
 
-+fontDescriptorWithName:(NSString *)name size:(float)pointSize {
++fontDescriptorWithName:(NSString *)name size:(CGFloat)pointSize {
    NSDictionary *attributes=[NSDictionary dictionaryWithObjectsAndKeys:
     name,NSFontNameAttribute,
-    [[NSNumber numberWithFloat:pointSize] stringValue],NSFontSizeAttribute,
+    [[NSNumber numberWithDouble:pointSize] stringValue],NSFontSizeAttribute,
     nil];
    
    return [[[self allocWithZone:NULL] initWithFontAttributes:attributes] autorelease];
@@ -86,8 +86,8 @@ NSString * const NSFontSlantTrait = @"NSFontSlantTrait";
    return [_attributes objectForKey:attributeKey];
 }
 
--(float)pointSize {
-   return [[_attributes objectForKey:NSFontSizeAttribute] floatValue];
+-(CGFloat)pointSize {
+   return [[_attributes objectForKey:NSFontSizeAttribute] doubleValue];
 }
 
 -(NSAffineTransform *)matrix {
@@ -131,10 +131,10 @@ NSString * const NSFontSlantTrait = @"NSFontSlantTrait";
    return [[self class] fontDescriptorWithFontAttributes:copy];
 }
 
--(NSFontDescriptor *)fontDescriptorWithSize:(float)pointSize {
+-(NSFontDescriptor *)fontDescriptorWithSize:(CGFloat)pointSize {
    NSMutableDictionary *copy=[NSMutableDictionary dictionaryWithDictionary:_attributes];
 
-   [copy setObject:[NSNumber numberWithFloat:pointSize] forKey:NSFontSizeAttribute];
+   [copy setObject:[NSNumber numberWithDouble:pointSize] forKey:NSFontSizeAttribute];
 
    return [[self class] fontDescriptorWithFontAttributes:copy];
 }

@@ -105,7 +105,7 @@ static NSLock *_cacheLock=nil;
    }
 }
 
-+(unsigned long)_cacheIndexOfFontWithName:(NSString *)name size:(float)size {
++(unsigned long)_cacheIndexOfFontWithName:(NSString *)name size:(CGFloat)size {
    unsigned long i;
 
    for(i=0;i<_fontCacheSize;i++){
@@ -118,7 +118,7 @@ static NSLock *_cacheLock=nil;
    return NSNotFound;
 }
 
-+(NSFont *)cachedFontWithName:(NSString *)name size:(float)size {
++(NSFont *)cachedFontWithName:(NSString *)name size:(CGFloat)size {
     
     NSFont *font = nil;
     [_cacheLock lock];
@@ -162,19 +162,19 @@ static NSLock *_cacheLock=nil;
     [_cacheLock unlock];
 }
 
-+(float)systemFontSize {
-   return 12.0;
++(CGFloat)systemFontSize {
+   return 13.0;
 }
 
-+(float)smallSystemFontSize {
++(CGFloat)smallSystemFontSize {
+   return 11.0;
+}
+
++(CGFloat)labelFontSize {
    return 10.0;
 }
 
-+(float)labelFontSize {
-   return 12.0;
-}
-
-+(float)systemFontSizeForControlSize:(NSControlSize)size {
++(CGFloat)systemFontSizeForControlSize:(NSControlSize)size {
    switch(size){
     default:
     case NSRegularControlSize:
@@ -188,7 +188,7 @@ static NSLock *_cacheLock=nil;
    }
 }
 
-+(NSFont *)_uiFontOfType:(CTFontUIFontType)type size:(float)size fallbackName:(NSString *)fallbackName
++(NSFont *)_uiFontOfType:(CTFontUIFontType)type size:(CGFloat)size fallbackName:(NSString *)fallbackName
 {
     NSFont *result = nil;
     CTFontRef ctFont=CTFontCreateUIFontForLanguage(type,size,nil);
@@ -213,54 +213,54 @@ static NSLock *_cacheLock=nil;
     return result;
 }
 
-+(NSFont *)boldSystemFontOfSize:(float)size {
++(NSFont *)boldSystemFontOfSize:(CGFloat)size {
     NSFont *font = [self systemFontOfSize:size];
     NSFont *bold = [[NSFontManager sharedFontManager] convertFont:font toHaveTrait:NSBoldFontMask];
     return bold ? bold : font;
 }
 
-+(NSFont *)controlContentFontOfSize:(float)size {
-    return [self _uiFontOfType:kCTFontControlContentFontType size:(size==0)?10.0:size fallbackName:@"Inter-Regular"];
++(NSFont *)controlContentFontOfSize:(CGFloat)size {
+    return [self _uiFontOfType:kCTFontControlContentFontType size:(size==0)?13.0:size fallbackName:@"Inter-Regular"];
 }
 
-+(NSFont *)labelFontOfSize:(float)size {
++(NSFont *)labelFontOfSize:(CGFloat)size {
     return [self _uiFontOfType:kCTFontLabelFontType size:(size==0)?10.0:size fallbackName:@"Inter-Regular"];
 }
 
-+(NSFont *)menuFontOfSize:(float)size {
-    return [self _uiFontOfType:kCTFontMenuItemFontType size:size fallbackName:@"Inter-Regular"];
++(NSFont *)menuFontOfSize:(CGFloat)size {
+    return [self _uiFontOfType:kCTFontMenuItemFontType size:(size==0)?13.0:size fallbackName:@"Inter-Regular"];
 }
 
-+(NSFont *)menuBarFontOfSize:(float)size {
-    return [self _uiFontOfType:kCTFontMenuTitleFontType size:size fallbackName:@"Inter-Regular"];
++(NSFont *)menuBarFontOfSize:(CGFloat)size {
+    return [self _uiFontOfType:kCTFontMenuTitleFontType size:(size==0)?13.0:size fallbackName:@"Inter-Regular"];
 }
 
-+(NSFont *)messageFontOfSize:(float)size {
-    return [self _uiFontOfType:kCTFontSystemFontType size:(size==0)?10.0:size fallbackName:@"Inter-Regular"];
++(NSFont *)messageFontOfSize:(CGFloat)size {
+    return [self _uiFontOfType:kCTFontSystemFontType size:(size==0)?13.0:size fallbackName:@"Inter-Regular"];
 }
 
-+(NSFont *)paletteFontOfSize:(float)size {
++(NSFont *)paletteFontOfSize:(CGFloat)size {
     return [self _uiFontOfType:kCTFontPaletteFontType size:(size==0)?10.0:size fallbackName:@"Inter-Regular"];
 }
 
-+(NSFont *)systemFontOfSize:(float)size {
++(NSFont *)systemFontOfSize:(CGFloat)size {
    return [self messageFontOfSize:size];
 }
 
-+(NSFont *)titleBarFontOfSize:(float)size {
++(NSFont *)titleBarFontOfSize:(CGFloat)size {
     NSFont *font = [self boldSystemFontOfSize:size];
     return font ? font : [self systemFontOfSize:size];
 }
 
-+(NSFont *)toolTipsFontOfSize:(float)size {
++(NSFont *)toolTipsFontOfSize:(CGFloat)size {
     return [self _uiFontOfType:kCTFontToolTipFontType size:(size==0)?9.:size fallbackName:@"Inter-Regular"];
 }
 
-+(NSFont *)userFontOfSize:(float)size {
++(NSFont *)userFontOfSize:(CGFloat)size {
    return [NSFont fontWithName:[O2Font postscriptNameForDisplayName:@"Inter-Regular"] size:(size==0)?10.0:size];
 }
 
-+(NSFont *)userFixedPitchFontOfSize:(float)size {
++(NSFont *)userFixedPitchFontOfSize:(CGFloat)size {
    /* A nil font here reaches an attributes dictionary as a nil value and
     * raises, so this must always resolve.  Source Code Pro is not staged;
     * Nimbus Mono is, and O2Font maps the canonical mono names to it. */
@@ -320,7 +320,7 @@ static NSLock *_cacheLock=nil;
 }
 
 
--initWithName:(NSString *)name size:(float)size {
+-initWithName:(NSString *)name size:(CGFloat)size {
    _name=[name copy];
    _pointSize=size;
    _matrix[0]=_pointSize;
@@ -356,7 +356,7 @@ static NSLock *_cacheLock=nil;
    [super dealloc];
 }
 
-+(NSFont *)fontWithName:(NSString *)name size:(float)size {
++(NSFont *)fontWithName:(NSString *)name size:(CGFloat)size {
    NSFont *result;
 
    if(name==nil)
@@ -374,11 +374,11 @@ static NSLock *_cacheLock=nil;
    return result;
 }
 
-+(NSFont *)fontWithName:(NSString *)name matrix:(const float *)matrix {
++(NSFont *)fontWithName:(NSString *)name matrix:(const CGFloat *)matrix {
    return [self fontWithName:name size:matrix[0]];
 }
 
-+(NSFont *)fontWithDescriptor:(NSFontDescriptor *)descriptor size:(float)size {
++(NSFont *)fontWithDescriptor:(NSFontDescriptor *)descriptor size:(CGFloat)size {
 	
 	NSDictionary* attributes = [descriptor fontAttributes];
 	NSString* fontName = [attributes objectForKey: NSFontNameAttribute];
@@ -421,7 +421,7 @@ static NSLock *_cacheLock=nil;
 	return nil;
 }
 
-+(NSFont *)fontWithDescriptor:(NSFontDescriptor *)descriptor size:(float)size textTransform:(NSAffineTransform *)transform {
++(NSFont *)fontWithDescriptor:(NSFontDescriptor *)descriptor size:(CGFloat)size textTransform:(NSAffineTransform *)transform {
    NSUnimplementedMethod();
    return 0;
 }
@@ -430,7 +430,7 @@ static NSLock *_cacheLock=nil;
    return [self retain];
 }
 
--(float)pointSize {
+-(CGFloat)pointSize {
    return _pointSize;
 }
 
@@ -438,7 +438,7 @@ static NSLock *_cacheLock=nil;
    return _name;
 }
 
--(const float *)matrix {
+-(const CGFloat *)matrix {
    return _matrix;
 }
 
@@ -490,7 +490,20 @@ arrayWithArray:[_name componentsSeparatedByString:blank]];
       }
    }
 
-	// Fall back to using the font name - nil is not an option
+	// Fall back to PostScript family prefix (e.g. Inter-Regular -> Inter)
+	// before falling back to the full font name.
+	if (familyName == nil) {
+		NSRange dash = [_name rangeOfString:@"-"];
+		if (dash.location != NSNotFound && dash.location > 0) {
+			NSString *prefix = [_name substringToIndex:dash.location];
+			NSFontFamily *dashFamily = [NSFontFamily fontFamilyWithName:prefix];
+			if (dashFamily != nil) {
+				familyName = [dashFamily name];
+			} else if ([prefix isEqualToString:@"Inter"]) {
+				familyName = prefix;
+			}
+		}
+	}
 	if (familyName == nil) {
 		familyName = _name;
 	}
@@ -651,15 +664,15 @@ arrayWithArray:[_name componentsSeparatedByString:blank]];
    return YES;
 }
 
--(float)italicAngle {
+-(CGFloat)italicAngle {
    return CTFontGetSlantAngle(_ctFont);
 }
 
--(float)xHeight {
+-(CGFloat)xHeight {
    return CTFontGetXHeight(_ctFont);
 }
 
--(float)capHeight {
+-(CGFloat)capHeight {
    return CTFontGetCapHeight(_ctFont);
 }
 
