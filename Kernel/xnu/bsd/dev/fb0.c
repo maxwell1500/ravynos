@@ -100,6 +100,7 @@ extern void fb0_init(void);
 static PE_Video        fb_video;
 static int             fb_major = -1;
 static boolean_t       fb_initialized = FALSE;
+static boolean_t       fb_console_released = FALSE;
 static lck_mtx_t       fb_lock;
 static LCK_GRP_DECLARE(fb_lck_grp, "fb0");
 
@@ -435,6 +436,27 @@ fb0_mmap(dev_t dev, uint64_t addr, uint64_t size, int prot,
 	default:
 		error = EINVAL;
 		break;
+	}
+
+	if (error == 0) {
+		boolean_t release_console = FALSE;
+
+		lck_mtx_lock(&fb_lock);
+		if (!fb_console_released) {
+			fb_console_released = TRUE;
+			release_console = TRUE;
+		}
+		lck_mtx_unlock(&fb_lock);
+
+		if (release_console) {
+			/*
+			 * Hand scanout ownership over to the userspace compositor
+			 * and silence both the text console and the boot progress
+			 * meter timer so kernel console/meter paints do not
+			 * overwrite the desktop framebuffer.
+			 */
+			PE_initialize_console(NULL, kPEReleaseScreen);
+		}
 	}
 
 	return error;

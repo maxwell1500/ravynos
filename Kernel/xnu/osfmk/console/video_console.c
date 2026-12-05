@@ -3010,17 +3010,17 @@ initialize_screen(PE_Video * boot_vinfo, unsigned int op)
 		gc_acquired = FALSE;
 		gc_desire_text = FALSE;
 		gc_enable( FALSE );
-		if (gc_graphics_boot == FALSE) {
-			break;
-		}
-
 		vc_progress_set( FALSE, 0 );
-		vc_acquire_delay = kProgressReacquireDelay;
-		vc_progress_white      = TRUE;
 #if defined(XNU_TARGET_OS_OSX)
 		vc_enable_progressmeter(FALSE);
 		vc_progress_withmeter &= ~1;
 #endif
+		if (gc_graphics_boot == FALSE) {
+			break;
+		}
+
+		vc_acquire_delay = kProgressReacquireDelay;
+		vc_progress_white      = TRUE;
 		vc_clut8 = NULL;
 		break;
 
