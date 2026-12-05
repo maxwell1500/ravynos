@@ -324,7 +324,7 @@ ${.OBJDIR}/libsyscalls.a: ${XNU}/bsd/kern/syscalls.master copy_defs
 	${XNU}/libsyscall/xcodescripts/compile-syscalls.pl \
 	  ${.OBJDIR}/sys/stubs.list ${.TARGET}
 
-${.OBJDIR}/libmach.a: ${MACH_DEFS} ${.OBJDIR}/obj/task_restartableUser.c
+${.OBJDIR}/libmach.a: ${MACH_DEFS} ${.OBJDIR}/obj/task_restartableUser.c ${.CURDIR}/Makefile
 	mkdir -p ${.OBJDIR}/obj/mig_hdr/include/mach \
 	  ${.OBJDIR}/obj/mig_hdr/include/servers \
 	  ${.OBJDIR}/obj/internal_hdr/include/mach \
@@ -333,7 +333,27 @@ ${.OBJDIR}/libmach.a: ${MACH_DEFS} ${.OBJDIR}/obj/task_restartableUser.c
 	SRCROOT=${XNU}/libsyscall OBJROOT=${.OBJDIR}/obj \
 	BUILT_PRODUCTS_DIR=${.OBJDIR} \
 	DEVELOPER_DIR=${ROOT_BINARY_DIR}/Developer PATH=${TOOLS}:${PATH} \
-	CC=${CC} CFLAGS="${CFLAGS}" ${XNU}/libsyscall/xcodescripts/mach_install_mig.sh
+	CC=${MIGCC:U${CC}} CFLAGS="${CFLAGS}" ${XNU}/libsyscall/xcodescripts/mach_install_mig.sh
+	# mach_install_mig.sh forces MACHINE_ARCH=i386 when generating
+	# obj/internal/*User.c so headers keep 32-bit compatibility, which
+	# causes vm_map.defs on x86_64/arm64 to emit 32-bit vm32_map (base 3800)
+	# stubs with 64-bit types that XNU rejects with MIG_BAD_ARGUMENTS.
+	# Regenerate the VM internal stubs for the real 64-bit target arch so
+	# vm_map.defs expands _MACH_VM_PUBLISH_AS_LOCAL_ (mach_vm base 4800).
+	if [ "${CpuArch}" = "x86_64" ] || [ "${CpuArch}" = "arm64" ]; then \
+	    rm -f ${.OBJDIR}/obj/internal/vm_mapUser.c* \
+	      ${.OBJDIR}/obj/internal/vm_mapServer.c* \
+	      ${.OBJDIR}/obj/internal/vm_map_lp64_localUser.c* \
+	      ${.OBJDIR}/obj/internal/vm_map_lp64_localServer.c*; \
+	    for def in vm_map.defs mach_vm.defs; do \
+		base=$${def%.defs}; \
+		( cd ${.OBJDIR}/obj/internal && \
+		  ${MIG} -novouchers -arch ${CpuArch} -cc ${MIGCC:U${CC}} \
+		    -I${XNU}/osfmk \
+		    -header ${.OBJDIR}/internal_hdr/include/mach/$${base}_internal.h \
+		    ${XNU}/libsyscall/mach/$$def ); \
+	    done; \
+	fi
 	# Two sets of generated stubs, and which interfaces each one owns is
 	# decided in mach_install_mig.sh, not here:
 	#   obj/         the public pass (LIBSYSCALL_INTERFACE) for the twelve
@@ -359,6 +379,7 @@ ${.OBJDIR}/libmach.a: ${MACH_DEFS} ${.OBJDIR}/obj/task_restartableUser.c
 		objs="$$objs $$f.o"; \
 	    done; \
 	done; \
+	rm -f ${.TARGET}; \
 	${AR} rcs ${.TARGET} $$objs
 
 # restartable.defs (subsystem task_restartable, msgh base 8000) has the same
