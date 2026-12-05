@@ -4,7 +4,28 @@
 #import <QuartzCore/CATransaction.h>
 #import <Foundation/NSDictionary.h>
 #include <objc/runtime.h>
+#include <pthread.h>
 #include <stdio.h>
+
+static pthread_mutex_t ravyn_layer_lock;
+static pthread_once_t ravyn_layer_lock_once = PTHREAD_ONCE_INIT;
+
+static void ravyn_layer_lock_init(void) {
+   pthread_mutexattr_t attr;
+   pthread_mutexattr_init(&attr);
+   pthread_mutexattr_settype(&attr, PTHREAD_MUTEX_RECURSIVE);
+   pthread_mutex_init(&ravyn_layer_lock, &attr);
+   pthread_mutexattr_destroy(&attr);
+}
+
+static inline void ravyn_lock(void) {
+   pthread_once(&ravyn_layer_lock_once, ravyn_layer_lock_init);
+   pthread_mutex_lock(&ravyn_layer_lock);
+}
+
+static inline void ravyn_unlock(void) {
+   pthread_mutex_unlock(&ravyn_layer_lock);
+}
 
 NSString * const kCAFilterLinear=@"linear";
 NSString * const kCAFilterNearest=@"nearest";
@@ -23,7 +44,9 @@ static void *ravyn_freed_ring[RAVYN_FREED_RING];
 static int ravyn_freed_index;
 
 void ravyn_note_freed(void *object) {
+   ravyn_lock();
    ravyn_freed_ring[ravyn_freed_index++ % RAVYN_FREED_RING] = object;
+   ravyn_unlock();
 }
 
 /* Membership of the live layer set.  Layers are added by -init and dropped
@@ -33,7 +56,7 @@ void ravyn_note_freed(void *object) {
  * bytes (Firefox died on _contentsGravity == "COND...", the text of a
  * reused block, released into objc_release).  A pointer-keyed open table
  * answers in constant time without touching the object itself. */
-#define RAVYN_LAYER_SLOTS 8192
+#define RAVYN_LAYER_SLOTS 32768
 static void *ravyn_layer_set[RAVYN_LAYER_SLOTS];
 static int ravyn_layer_count;
 
@@ -49,17 +72,27 @@ static unsigned ravyn_layer_hash(void *object) {
 static int ravyn_layer_live_insert(void *object) {
    unsigned i = ravyn_layer_hash(object) % RAVYN_LAYER_SLOTS;
    int probe;
+   int first_tombstone = -1;
 
    for (probe = 0; probe < RAVYN_LAYER_SLOTS; probe++) {
-    void *slot = ravyn_layer_set[(i + probe) % RAVYN_LAYER_SLOTS];
+    unsigned idx = (i + probe) % RAVYN_LAYER_SLOTS;
+    void *slot = ravyn_layer_set[idx];
 
     if (slot == object)
      return 0;
-    if (slot == NULL) {
-     ravyn_layer_set[(i + probe) % RAVYN_LAYER_SLOTS] = object;
+    if (slot == (void *)-1 && first_tombstone < 0) {
+     first_tombstone = (int)idx;
+    } else if (slot == NULL) {
+     unsigned dst = (first_tombstone >= 0) ? (unsigned)first_tombstone : idx;
+     ravyn_layer_set[dst] = object;
      ++ravyn_layer_count;
      return 1;
     }
+   }
+   if (first_tombstone >= 0) {
+    ravyn_layer_set[first_tombstone] = object;
+    ++ravyn_layer_count;
+    return 1;
    }
    return 0;
 }
@@ -88,9 +121,14 @@ static int ravyn_layer_live_remove(void *object) {
 int ravyn_is_freed(void *object) {
    int i;
 
-   for (i = 0; i < RAVYN_FREED_RING; i++)
-    if (ravyn_freed_ring[i] == object)
+   ravyn_lock();
+   for (i = 0; i < RAVYN_FREED_RING; i++) {
+    if (ravyn_freed_ring[i] == object) {
+     ravyn_unlock();
      return 1;
+    }
+   }
+   ravyn_unlock();
    return 0;
 }
 
@@ -152,8 +190,12 @@ int ravyn_is_freed(void *object) {
 }
 
 -(void)_setContext:(CALayerContext *)context {
+   ravyn_lock();
    _context=context;
-   [_sublayers makeObjectsPerformSelector:@selector(_setContext:) withObject:context];
+   NSArray *subs = [_sublayers copy];
+   ravyn_unlock();
+   [subs makeObjectsPerformSelector:@selector(_setContext:) withObject:context];
+   [subs release];
 }
 
 #endif
@@ -166,19 +208,20 @@ int ravyn_is_freed(void *object) {
 extern int ravyn_was_freed_array(const void *object);
 
 -(void)_setNeedsDisplayOfSublayers {
-   /* Name a sublayers array that the allocator has already freed: Firefox
-    * reaches here from -setContents: with a dead array (see the freed-array
-    * ring in objc4's NSObject.mm) and fast-enumerating it faults on the
-    * 0xE5 fill. */
+   ravyn_lock();
    if (_sublayers != nil && ravyn_was_freed_array(_sublayers)) {
     static int warned;
     if (warned++ < 8)
      fprintf(stderr, "[CALAYER] _sublayers %p for layer %p was freed\n",
          (void *)_sublayers, (void *)self);
+    ravyn_unlock();
     return;
    }
-   for(CALayer *child in _sublayers)
+   NSArray *subs = [_sublayers copy];
+   ravyn_unlock();
+   for(CALayer *child in subs)
     [child setNeedsDisplay];
+   [subs release];
 }
 
 static NSString * const kCAGravityResizeDefault = @"resize";
@@ -250,19 +293,33 @@ static NSString * const kCAGravityResizeDefault = @"resize";
 }
 
 -(CALayer *)superlayer {
-   return _superlayer;
+   ravyn_lock();
+   CALayer *sup = _superlayer;
+   ravyn_unlock();
+   return sup;
 }
 
 -(NSArray *)sublayers {
-   return [[_sublayers retain] autorelease];
+   ravyn_lock();
+   NSArray *subs = [[_sublayers retain] autorelease];
+   ravyn_unlock();
+   return subs;
 }
 
 -(void)setSublayers:(NSArray *)sublayers {
-   sublayers=[sublayers copy];
-   [_sublayers release];
-   _sublayers=sublayers;
-   [_sublayers makeObjectsPerformSelector:@selector(_setSuperLayer:) withObject:self];
-   [_sublayers makeObjectsPerformSelector:@selector(_setContext:) withObject:_context];
+   NSArray *copied = [sublayers copy];
+   ravyn_lock();
+   NSArray *old = _sublayers;
+   _sublayers = copied;
+   CALayerContext *ctx = _context;
+   for (CALayer *child in old) {
+    if (child->_superlayer == self)
+     child->_superlayer = nil;
+   }
+   ravyn_unlock();
+   [copied makeObjectsPerformSelector:@selector(_setSuperLayer:) withObject:self];
+   [copied makeObjectsPerformSelector:@selector(_setContext:) withObject:ctx];
+   [old release];
 }
 
 -(id)delegate {
@@ -367,14 +424,25 @@ static NSString * const kCAGravityResizeDefault = @"resize";
 }
 
 -(id)contents {
-   return _contents;
+   ravyn_lock();
+   id c = _contents;
+   if (c != nil && _contentsKind == 1) {
+    c = [[c retain] autorelease];
+   } else if (c != nil && _contentsKind == 2) {
+    c = (id)CFAutorelease(CFRetain((const void *)c));
+   }
+   ravyn_unlock();
+   return c;
 }
 
 extern unsigned char _CFIsCFInstance(const void *cf);
 extern unsigned char _CFIsObjCType(const void *cf);
 -(void)setContents:(id)value {
-   if(value==_contents)
+   ravyn_lock();
+   if(value==_contents) {
+    ravyn_unlock();
     return;
+   }
 
    {
     static int logged;
@@ -385,10 +453,8 @@ extern unsigned char _CFIsObjCType(const void *cf);
          value != nil ? (int)_CFIsObjCType((const void *)value) : -1,
          value != nil ? (int)_CFIsCFInstance((const void *)value) : -1);
    }
-   if(_contentsKind==1)
-    [_contents release];
-   else if(_contentsKind==2)
-    CFRelease((const void *)_contents);
+   id oldContents = _contents;
+   int oldKind = _contentsKind;
 
    if(value!=nil && _CFIsObjCType((const void *)value)) {
     [value retain];
@@ -402,6 +468,14 @@ extern unsigned char _CFIsObjCType(const void *cf);
     _contentsKind=3;
    }
    _contents=value;
+   CALayerContext *ctx = _context;
+   ravyn_unlock();
+
+   if(oldKind==1)
+    [oldContents release];
+   else if(oldKind==2)
+    CFRelease((const void *)oldContents);
+
   /* Clearing contents is what -dealloc does, and a layer on its way out must
    * not ask anyone to repaint: the view it would reach is already leaving
    * the tree (Firefox crashed here messaging a recycled block, reached from
@@ -409,7 +483,7 @@ extern unsigned char _CFIsObjCType(const void *cf);
   if(value == nil)
    return;
   {
-   CALayerContext *viewContext=RAVYN_LIVE_CONTEXT(_context);
+   CALayerContext *viewContext=RAVYN_LIVE_CONTEXT(ctx);
 
    if(viewContext!=nil){
     id view=RAVYN_LIVE_VIEW([viewContext valueForKey:@"view"]);
@@ -458,7 +532,9 @@ extern unsigned char _CFIsObjCType(const void *cf);
 }
 
 -init {
+   ravyn_lock();
    ravyn_layer_live_insert(self);
+   ravyn_unlock();
    _superlayer=nil;
    _sublayers=[NSArray new];
    _delegate=nil;
@@ -485,71 +561,120 @@ extern unsigned char _CFIsObjCType(const void *cf);
 }
 
 -(void)dealloc {
+   ravyn_lock();
    if (!ravyn_layer_live_remove(self)) {
     static int warned;
 
     if (warned++ < 8)
      fprintf(stderr, "[CALAYER] double dealloc %p skipped\n", (void *)self);
+    ravyn_unlock();
     return;
    }
    ravyn_note_freed(self);
-   [_sublayers release];
-   [_animations release];
-   [_minificationFilter release];
-   [_magnificationFilter release];
+   NSArray *oldSublayers = _sublayers;
+   _sublayers = nil;
+   for (CALayer *child in oldSublayers) {
+    if (child->_superlayer == self)
+     child->_superlayer = nil;
+   }
+   NSMutableDictionary *oldAnims = _animations;
+   _animations = nil;
+   NSString *oldMin = _minificationFilter;
+   _minificationFilter = nil;
+   NSString *oldMag = _magnificationFilter;
+   _magnificationFilter = nil;
+   NSString *oldGrav = _contentsGravity;
+   _contentsGravity = nil;
+   NSNumber *oldTex = _textureId;
+   _textureId = nil;
+   id oldContents = _contents;
+   int oldKind = _contentsKind;
+   _contents = nil;
+   _contentsKind = 0;
+   CALayerContext *ctx = _context;
+   _context = nil;
+   _superlayer = nil;
+   ravyn_unlock();
+
+   [oldSublayers release];
+   [oldAnims release];
+   [oldMin release];
+   [oldMag release];
    {
     static int logged;
 
     if (logged++ < 24)
      fprintf(stderr, "[CALAYER] dealloc %p contents=%p kind=%d objc=%d cf=%d "
          "ctx=%p ctxstale=%d\n",
-         (void *)self, (void *)_contents, (int)_contentsKind,
-         _contents != nil ? (int)_CFIsObjCType((const void *)_contents) : -1,
-         _contents != nil ? (int)_CFIsCFInstance((const void *)_contents) : -1,
-         (void *)_context, _context != nil ? ravyn_is_freed((void *)_context) : -1);
+         (void *)self, (void *)oldContents, oldKind,
+         oldContents != nil ? (int)_CFIsObjCType((const void *)oldContents) : -1,
+         oldContents != nil ? (int)_CFIsCFInstance((const void *)oldContents) : -1,
+         (void *)ctx, ctx != nil ? ravyn_is_freed((void *)ctx) : -1);
    }
-   [self setContents:nil];
-   if (_contentsGravity != nil) {
+   if(oldKind==1)
+    [oldContents release];
+   else if(oldKind==2)
+    CFRelease((const void *)oldContents);
+   if (oldGrav != nil) {
     static int logged;
 
     if (logged++ < 16)
      fprintf(stderr, "[CALAYER] dealloc %p gravity %p class=%s\n", (void *)self,
-         (void *)_contentsGravity, object_getClass(_contentsGravity) != Nil ?
-         class_getName(object_getClass(_contentsGravity)) : "(nil)");
+         (void *)oldGrav, object_getClass(oldGrav) != Nil ?
+         class_getName(object_getClass(oldGrav)) : "(nil)");
    }
-   [_contentsGravity release];
-   [_textureId release];
+   [oldGrav release];
+   [oldTex release];
    [super dealloc];
 }
 
 -(void)_setSuperLayer:(CALayer *)parent {
+   ravyn_lock();
    _superlayer=parent;
+   ravyn_unlock();
 }
 
 -(void)_removeSublayer:(CALayer *)child {
+   ravyn_lock();
+   if (_sublayers == nil) {
+    ravyn_unlock();
+    return;
+   }
    NSMutableArray *layers=[_sublayers mutableCopy];
    [layers removeObjectIdenticalTo:child];
+   ravyn_unlock();
    [self setSublayers:layers];
    [layers release];
 }
 
 -(void)addSublayer:(CALayer *)layer {
-   [self setSublayers:[_sublayers arrayByAddingObject:layer]];
-   [layer _setContext:_context];
-   { CALayerContext *ctx=RAVYN_LIVE_CONTEXT(_context);
-     [RAVYN_LIVE_VIEW([ctx valueForKey:@"view"]) setNeedsDisplay:YES]; }
+   if (layer == nil)
+    return;
+   ravyn_lock();
+   NSArray *next = _sublayers != nil ? [_sublayers arrayByAddingObject:layer] : [NSArray arrayWithObject:layer];
+   CALayerContext *ctx = _context;
+   ravyn_unlock();
+   [self setSublayers:next];
+   [layer _setContext:ctx];
+   { CALayerContext *viewCtx=RAVYN_LIVE_CONTEXT(ctx);
+     [RAVYN_LIVE_VIEW([viewCtx valueForKey:@"view"]) setNeedsDisplay:YES]; }
 }
 
 -(void)replaceSublayer:(CALayer *)layer with:(CALayer *)other {
+   ravyn_lock();
    NSMutableArray *layers=[_sublayers mutableCopy];
    NSUInteger      index=[_sublayers indexOfObjectIdenticalTo:layer];
-   
+   ravyn_unlock();
+   if (index == NSNotFound) {
+    [layers release];
+    return;
+   }
    [layers replaceObjectAtIndex:index withObject:other];
    
    [self setSublayers:layers];
    [layers release];
    
-   layer->_superlayer=nil;
+   [layer _setSuperLayer:nil];
 }
 
 -(void)display {
@@ -585,9 +710,16 @@ extern unsigned char _CFIsObjCType(const void *cf);
 }
 
 -(void)removeFromSuperlayer {
-   [_superlayer _removeSublayer:self];
-   _superlayer=nil;
+   /* Retain self across _removeSublayer: in case the superlayer's _sublayers
+    * array held the last reference to self. */
+   [self retain];
+   ravyn_lock();
+   CALayer *sup = _superlayer;
+   _superlayer = nil;
+   ravyn_unlock();
+   [sup _removeSublayer:self];
    [self _setContext:nil];
+   [self autorelease];
 }
 
 -(void)setNeedsDisplay {
