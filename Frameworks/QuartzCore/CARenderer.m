@@ -221,7 +221,7 @@ void CATexImage2DCGImage(CGImageRef image){
             break;
 
         case kCGImageAlphaPremultipliedLast:
-            if(byteOrder==kO2BitmapByteOrder32Big){
+            if(byteOrder==kO2BitmapByteOrder32Big || byteOrder==kO2BitmapByteOrderDefault){
                 glFormat=GL_RGBA;
                 glType=GL_UNSIGNED_BYTE;
             }

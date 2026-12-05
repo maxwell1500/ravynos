@@ -99,11 +99,18 @@ void O2PNGEncoderWriteImage(O2PNGEncoderRef self,O2ImageRef image,CFDictionaryRe
 		case kO2BitmapByteOrder32Big:
 			break;
 		case kO2BitmapByteOrderDefault:
-		default:
+		default: {
+			O2BitmapInfo alphaInfo = O2ImageGetBitmapInfo(image) & kO2BitmapAlphaInfoMask;
+			if(alphaInfo != kO2ImageAlphaLast &&
+			   alphaInfo != kO2ImageAlphaPremultipliedLast &&
+			   alphaInfo != kO2ImageAlphaNoneSkipLast &&
+			   alphaInfo != kO2ImageAlphaNone) {
 #ifdef __LITTLE_ENDIAN__
-			png_set_bgr(png_ptr);
+				png_set_bgr(png_ptr);
 #endif
+			}
 			break;
+		}
 	}
 	if (setjmp(png_jmpbuf(png_ptr))) {
 		NSLog(@"Error writing png image data");

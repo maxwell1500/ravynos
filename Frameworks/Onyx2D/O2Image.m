@@ -93,67 +93,66 @@ ONYX2D_STATIC BOOL initFunctionsForRGBColorSpace(O2Image *self,size_t bitsPerCom
 			   switch(bitmapInfo&kO2BitmapByteOrderMask){
 				   case kO2BitmapByteOrder16Little:
 				   case kO2BitmapByteOrder32Little:
-					   self->_read_argb8u=O2ImageRead_RGBA8888_to_argb8u;
+					   self->_read_argb8u=O2ImageRead_BGR888_to_argb8u;
 					   return YES;
 
 				   case kO2BitmapByteOrder16Big:
 				   case kO2BitmapByteOrder32Big:
-					   self->_read_argb8u=O2ImageRead_ABGR8888_to_argb8u;
+					   self->_read_argb8u=O2ImageRead_RGB888_to_argb8u;
 					   return YES;
 			   }
-			   return YES;
+			   break;
        }
        break;
        
       case 32:
         switch(bitmapInfo&kO2BitmapAlphaInfoMask){
-         case kO2ImageAlphaNone:
-          break;
-          
          case kO2ImageAlphaLast:
          case kO2ImageAlphaPremultipliedLast:
-          /* Apple byte order says how the PIXEL VALUE is stored: alpha-last
-           * value 0xAABBGGRR, so 32Little gives memory bytes R,G,B,A (the
-           * RGBA8888 reader) and 32Big gives A,B,G,R.  These were swapped,
-           * which rotated every channel one byte over -- measured: a magenta
-           * kCGImageAlphaPremultipliedLast tile sampled as (a=253,r=0) and
-           * composited to nothing, and with it every CALayer contents image
-           * (Gecko tiles, layertest). */
+          /* 32Big (and ByteOrderDefault for AlphaLast) stores memory bytes
+           * R,G,B,A (RGBA8888), matching libpng/libjpeg/GIF/BMP/TIFF decoders
+           * as well as macOS kCGImageAlphaPremultipliedLast callers.
+           * 32Little encodes pixels as 0xRRGGBBAA in host little-endian word
+           * order, which yields memory bytes A,B,G,R (ABGR8888). */
           switch(bitmapInfo&kO2BitmapByteOrderMask){
            case kO2BitmapByteOrder16Little:
            case kO2BitmapByteOrder32Little:
-            self->_read_argb8u=O2ImageRead_RGBA8888_to_argb8u;
+            self->_read_argb8u=O2ImageRead_ABGR8888_to_argb8u;
             return YES;
 
            case kO2BitmapByteOrder16Big:
            case kO2BitmapByteOrder32Big:
-            self->_read_argb8u=O2ImageRead_ABGR8888_to_argb8u;
+            self->_read_argb8u=O2ImageRead_RGBA8888_to_argb8u;
             return YES;
           }
           break;
 
+         case kO2ImageAlphaFirst:
          case kO2ImageAlphaPremultipliedFirst:
           switch(bitmapInfo&kO2BitmapByteOrderMask){
            case kO2BitmapByteOrder16Little:
            case kO2BitmapByteOrder32Little:
             self->_read_argb8u=O2ImageRead_BGRA8888_to_argb8u;
             return YES;
+
+           case kO2BitmapByteOrder16Big:
+           case kO2BitmapByteOrder32Big:
+            self->_read_argb8u=O2ImageRead_ARGB8888_to_argb8u;
+            return YES;
           }
           break;
-                    
-         case kO2ImageAlphaFirst:
-          break;
           
+         case kO2ImageAlphaNone:
          case kO2ImageAlphaNoneSkipLast:
           switch(bitmapInfo&kO2BitmapByteOrderMask){
            case kO2BitmapByteOrder16Little:
            case kO2BitmapByteOrder32Little:
-            self->_read_argb8u=O2ImageRead_RGBA8888_to_argb8u;
+            self->_read_argb8u=O2ImageRead_XBGR8888_to_argb8u;
             return YES;
 
            case kO2BitmapByteOrder16Big:
            case kO2BitmapByteOrder32Big:
-            self->_read_argb8u=O2ImageRead_ABGR8888_to_argb8u;
+            self->_read_argb8u=O2ImageRead_RGBX8888_to_argb8u;
             return YES;
           }
           break;
@@ -280,11 +279,26 @@ ONYX2D_STATIC BOOL initFunctionsForParameters(O2Image *self,size_t bitsPerCompon
    self->_read_argb32f=O2ImageRead_ANY_to_argb8u_to_argb32f;
 
 	if((bitmapInfo&kO2BitmapByteOrderMask)==kO2BitmapByteOrderDefault) {
+		switch(bitmapInfo&kO2BitmapAlphaInfoMask) {
+			case kO2ImageAlphaLast:
+			case kO2ImageAlphaPremultipliedLast:
+			case kO2ImageAlphaNoneSkipLast:
+				bitmapInfo|=kO2BitmapByteOrder32Big;
+				break;
+			case kO2ImageAlphaNone:
+				if(bitsPerPixel==24 || bitsPerPixel==32) {
+					bitmapInfo|=kO2BitmapByteOrder32Big;
+					break;
+				}
+				/* fall through */
+			default:
 #ifdef __LITTLE_ENDIAN__
-		bitmapInfo|=kO2BitmapByteOrder32Little;
+				bitmapInfo|=kO2BitmapByteOrder32Little;
 #else
-		bitmapInfo|=kO2BitmapByteOrder32Big;
+				bitmapInfo|=kO2BitmapByteOrder32Big;
 #endif
+				break;
+		}
 	}
 	
    switch([colorSpace type]){
@@ -889,6 +903,66 @@ O2argb8u *O2ImageRead_BGRA8888_to_argb8u(O2Image *self,int x,int y,O2argb8u *spa
    return NULL;
 }
 
+O2argb8u *O2ImageRead_ARGB8888_to_argb8u(O2Image *self,int x,int y,O2argb8u *span,int length) {
+   const uint8_t *scanline = scanlineAtY(self,y);
+   int i;
+
+   if(scanline==NULL)
+    return NULL;
+
+   scanline+=x*4;
+   for(i=0;i<length;i++){
+    O2argb8u  result;
+
+    result.a = *scanline++;
+    result.r = *scanline++;
+    result.g = *scanline++;
+    result.b = *scanline++;
+    *span++=result;
+   }
+   return NULL;
+}
+
+O2argb8u *O2ImageRead_RGBX8888_to_argb8u(O2Image *self,int x,int y,O2argb8u *span,int length) {
+   const uint8_t *scanline = scanlineAtY(self,y);
+   int i;
+
+   if(scanline==NULL)
+    return NULL;
+
+   scanline+=x*4;
+   for(i=0;i<length;i++){
+    O2argb8u  result;
+
+    result.r = *scanline++;
+    result.g = *scanline++;
+    result.b = *scanline++;
+    result.a = 255; scanline++;
+    *span++=result;
+   }
+   return NULL;
+}
+
+O2argb8u *O2ImageRead_XBGR8888_to_argb8u(O2Image *self,int x,int y,O2argb8u *span,int length) {
+   const uint8_t *scanline = scanlineAtY(self,y);
+   int i;
+
+   if(scanline==NULL)
+    return NULL;
+
+   scanline+=x*4;
+   for(i=0;i<length;i++){
+    O2argb8u  result;
+
+    result.a = 255; scanline++;
+    result.b = *scanline++;
+    result.g = *scanline++;
+    result.r = *scanline++;
+    *span++=result;
+   }
+   return NULL;
+}
+
 O2argb8u *O2ImageRead_RGB888_to_argb8u(O2Image *self,int x,int y,O2argb8u *span,int length) {
    const uint8_t *scanline = scanlineAtY(self,y);
    int i;
@@ -904,6 +978,26 @@ O2argb8u *O2ImageRead_RGB888_to_argb8u(O2Image *self,int x,int y,O2argb8u *span,
     result.r = *scanline++;
     result.g = *scanline++;
 	result.b = *scanline++;
+    result.a = 255;
+    *span++=result;
+   }
+   return NULL;
+}
+
+O2argb8u *O2ImageRead_BGR888_to_argb8u(O2Image *self,int x,int y,O2argb8u *span,int length) {
+   const uint8_t *scanline = scanlineAtY(self,y);
+   int i;
+
+   if(scanline==NULL)
+    return NULL;
+
+   scanline+=x*3;
+   for(i=0;i<length;i++){
+    O2argb8u  result;
+
+    result.b = *scanline++;
+    result.g = *scanline++;
+    result.r = *scanline++;
     result.a = 255;
     *span++=result;
    }
@@ -943,7 +1037,7 @@ O2argb8u *O2ImageRead_XRGB8888_to_argb8u(O2Image *self,int x,int y,O2argb8u *spa
    for(i=0;i<length;i++){
     O2argb8u  result;
     
-    result.a = *scanline++;
+    result.a = 255; scanline++;
     result.r = *scanline++;
 	result.g = *scanline++;
     result.b = *scanline++;
