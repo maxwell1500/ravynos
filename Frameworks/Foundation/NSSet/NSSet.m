@@ -366,10 +366,11 @@ THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR IMPLI
 
 -(NSUInteger)countByEnumeratingWithState:(NSFastEnumerationState *)state objects:(id *)stackbuf count:(NSUInteger)length;
 {
+	static const unsigned long sImmutableMutations = 0;
 	NSInteger i;
 	state->itemsPtr=stackbuf;
 	
-	state->mutationsPtr=(unsigned long*)self;
+	state->mutationsPtr=(unsigned long*)&sImmutableMutations;
 	if(!state->state)
 		state->state=(unsigned long)[self objectEnumerator];
 

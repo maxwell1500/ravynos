@@ -534,6 +534,7 @@ THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR IMPLI
 
 -(NSUInteger)countByEnumeratingWithState:(NSFastEnumerationState *)state objects:(id *)stackbuf count:(NSUInteger)length;
 {
+	static const unsigned long sImmutableMutations = 0;
 	NSInteger numObjects=MIN([self count] - state->extra[0], length);
 	NSInteger i=state->extra[0];
 	NSInteger j=0;
@@ -546,7 +547,7 @@ THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR IMPLI
 
 	state->extra[0]+=numObjects;
 	
-	state->mutationsPtr=(unsigned long *)self;
+	state->mutationsPtr=(unsigned long *)&sImmutableMutations;
 
 	return numObjects;
 }

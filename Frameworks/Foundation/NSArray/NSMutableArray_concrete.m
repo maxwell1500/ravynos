@@ -148,6 +148,7 @@ NSArray *NSMutableArray_concreteNewWithCapacity(NSZone *zone,NSUInteger capacity
 
    [object retain];
 
+   _mutations++;
    _count++;
    if(_count>_capacity){
     _capacity=_count*2;
@@ -170,6 +171,7 @@ NSArray *NSMutableArray_concreteNewWithCapacity(NSZone *zone,NSUInteger capacity
    [object retain];
    [_objects[index] release];
    _objects[index]=object;
+   _mutations++;
 }
 
 -lastObject {
@@ -192,6 +194,7 @@ NSArray *NSMutableArray_concreteNewWithCapacity(NSZone *zone,NSUInteger capacity
     return;
    }
 
+   _mutations++;
    _count++;
    if(_count>_capacity){
     _capacity=_count*2;
@@ -211,6 +214,7 @@ static void removeObjectAtIndex(NSMutableArray_concrete *self,NSUInteger index) 
    id object;
 
    object=self->_objects[index];
+   self->_mutations++;
    self->_count--;
    for(i=index;i<self->_count;i++)
     self->_objects[i]=self->_objects[i+1];
@@ -246,6 +250,7 @@ static void removeObjectAtIndex(NSMutableArray_concrete *self,NSUInteger index) 
    for(i=0;i<_count;i++)
     [_objects[i] release];
 
+   _mutations++;
    _count=0;
    if(self->_capacity>8){
     self->_capacity=8;
@@ -344,6 +349,7 @@ static inline NSUInteger indexOfObject(NSMutableArray_concrete *self,id object){
   }
 
   free(B);
+  _mutations++;
 }
 
 -(NSUInteger)countByEnumeratingWithState:(NSFastEnumerationState *)state objects:(id *)stackbuf count:(NSUInteger)length;
@@ -354,7 +360,7 @@ static inline NSUInteger indexOfObject(NSMutableArray_concrete *self,id object){
    state->itemsPtr=_objects;
    state->state=_count;
 
-   state->mutationsPtr=(unsigned long*)self;
+   state->mutationsPtr=&_mutations;
 
    return _count;
 }

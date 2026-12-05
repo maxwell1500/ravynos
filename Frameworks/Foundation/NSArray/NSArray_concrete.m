@@ -253,13 +253,14 @@ NSArray *NSArray_concreteWithArrayRange(NSArray *array,NSRange range) {
 
 -(NSUInteger)countByEnumeratingWithState:(NSFastEnumerationState *)state objects:(id *)stackbuf count:(NSUInteger)length;
 {
+   static const unsigned long sImmutableMutations = 0;
    if(state->state>=_count)
     return 0;
    
    state->itemsPtr=_objects;
    state->state=_count;
    
-   state->mutationsPtr=(unsigned long*)self;
+   state->mutationsPtr=(unsigned long*)&sImmutableMutations;
 	
    return _count;
 }

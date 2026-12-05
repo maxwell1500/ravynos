@@ -114,9 +114,10 @@ THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR IMPLI
 
 - (NSUInteger)countByEnumeratingWithState:(NSFastEnumerationState *)state objects:(id *)stackbuf count:(NSUInteger)len
 {
+	static const unsigned long sDirEnumeratorMutations = 0;
 	++state->state;
 	state->itemsPtr = stackbuf;
-	state->mutationsPtr = (unsigned long *)self;
+	state->mutationsPtr = (unsigned long *)&sDirEnumeratorMutations;
 
 	id next = [self nextObject];
 	if (nil == next) return 0;
