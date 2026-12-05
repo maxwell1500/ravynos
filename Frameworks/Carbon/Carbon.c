@@ -319,22 +319,50 @@ ravyn_tis_filter_applier(const void *key, const void *val, void *context)
 	if (!CFEqual(srcVal, val))
 		ctx->match = false;
 }
-void
-AcquireFirstMatchingEventInQueue(void)
+static pthread_mutex_t g_carbon_state_lock = PTHREAD_MUTEX_INITIALIZER;
+static uint32_t g_secure_event_input_depth = 0;
+static int g_main_event_queue_token = 1;
+static int g_active_tsm_doc_token = 1;
+static CFMutableDictionaryRef g_tsm_doc_properties = NULL;
+
+void *
+AcquireFirstMatchingEventInQueue(void *inQueue, size_t inNumTypes,
+    const void *inList, uint32_t inOptions)
 {
-	carbon_unimplemented("AcquireFirstMatchingEventInQueue");
+	(void)inQueue;
+	(void)inNumTypes;
+	(void)inList;
+	(void)inOptions;
+	return NULL;
 }
 
-void
+int32_t
 DisableSecureEventInput(void)
 {
-	carbon_unimplemented("DisableSecureEventInput");
+	pthread_mutex_lock(&g_carbon_state_lock);
+	if (g_secure_event_input_depth > 0)
+		g_secure_event_input_depth--;
+	pthread_mutex_unlock(&g_carbon_state_lock);
+	return 0; /* noErr */
 }
 
-void
+int32_t
 EnableSecureEventInput(void)
 {
-	carbon_unimplemented("EnableSecureEventInput");
+	pthread_mutex_lock(&g_carbon_state_lock);
+	g_secure_event_input_depth++;
+	pthread_mutex_unlock(&g_carbon_state_lock);
+	return 0; /* noErr */
+}
+
+Boolean
+IsSecureEventInputEnabled(void)
+{
+	Boolean enabled;
+	pthread_mutex_lock(&g_carbon_state_lock);
+	enabled = (g_secure_event_input_depth > 0) ? true : false;
+	pthread_mutex_unlock(&g_carbon_state_lock);
+	return enabled;
 }
 
 /*
@@ -364,16 +392,71 @@ GetCurrentEventKeyModifiers(void)
 	return result;
 }
 
-void
+void *
 GetCurrentEventQueue(void)
 {
-	carbon_unimplemented("GetCurrentEventQueue");
+	return &g_main_event_queue_token;
 }
 
-void
-GetThemeMetric(void)
+int32_t
+GetThemeMetric(uint32_t inMetric, int32_t *outMetric)
 {
-	carbon_unimplemented("GetThemeMetric");
+	if (outMetric == NULL)
+		return -50; /* paramErr */
+
+	switch (inMetric) {
+	case 0: /* kThemeMetricScrollBarWidth */
+		*outMetric = 15;
+		break;
+	case 1: /* kThemeMetricSmallScrollBarWidth */
+		*outMetric = 11;
+		break;
+	case 2: /* kThemeMetricCheckBoxHeight */
+	case 3: /* kThemeMetricRadioButtonHeight */
+	case 50: /* kThemeMetricCheckBoxWidth */
+	case 52: /* kThemeMetricRadioButtonWidth */
+		*outMetric = 18;
+		break;
+	case 4: /* kThemeMetricEditTextWhitespace */
+		*outMetric = 1;
+		break;
+	case 5: /* kThemeMetricEditTextFrameOutset */
+	case 6: /* kThemeMetricListBoxFrameOutset */
+		*outMetric = 2;
+		break;
+	case 7: /* kThemeMetricFocusRectOutset */
+	case 8: /* kThemeMetricImageWellThickness */
+		*outMetric = 3;
+		break;
+	case 9: /* kThemeMetricScrollBarOverlap */
+		*outMetric = 0;
+		break;
+	case 10: /* kThemeMetricLargeTabHeight */
+	case 49: /* kThemeMetricTitleBarControlsHeight */
+		*outMetric = 22;
+		break;
+	case 19: /* kThemeMetricPushButtonHeight */
+	case 30: /* kThemeMetricPopupButtonHeight */
+		*outMetric = 20;
+		break;
+	case 20: /* kThemeMetricListHeaderHeight */
+		*outMetric = 17;
+		break;
+	case 25: /* kThemeMetricDisclosureTriangleHeight */
+	case 26: /* kThemeMetricDisclosureTriangleWidth */
+		*outMetric = 13;
+		break;
+	case 32: /* kThemeMetricLargeProgressBarThickness */
+		*outMetric = 16;
+		break;
+	case 58: /* kThemeMetricNormalProgressBarThickness */
+		*outMetric = 12;
+		break;
+	default:
+		*outMetric = 16;
+		break;
+	}
+	return 0; /* noErr */
 }
 
 void
@@ -425,10 +508,22 @@ LMGetKbdType(void)
 	return 40; /* 0x28: standard ANSI USB keyboard */
 }
 
-void
-ReceiveNextEvent(void)
+int32_t
+ReceiveNextEvent(size_t inNumTypes, const void *inList, double inTimeout,
+    Boolean inPullEvent, void **outEvent)
 {
-	carbon_unimplemented("ReceiveNextEvent");
+	(void)inNumTypes;
+	(void)inList;
+	(void)inPullEvent;
+
+	if (outEvent != NULL)
+		*outEvent = NULL;
+
+	/* Service pending main-runloop sources if a finite positive timeout was requested. */
+	if (inTimeout > 0.0 && inTimeout < 60.0)
+		CFRunLoopRunInMode(kCFRunLoopDefaultMode, inTimeout, true);
+
+	return -9875; /* eventLoopTimedOutErr */
 }
 
 void *
@@ -521,20 +616,88 @@ TISSelectInputSource(void *inputSource)
 	return (inputSource != NULL) ? 0 : -50;
 }
 
-void
+void *
 TSMGetActiveDocument(void)
 {
-	carbon_unimplemented("TSMGetActiveDocument");
+	return &g_active_tsm_doc_token;
 }
 
-void
-TSMRemoveDocumentProperty(void)
+int32_t
+TSMSetDocumentProperty(void *docID, uint32_t propertyTag, uint32_t propertySize,
+    const void *propertyData)
 {
-	carbon_unimplemented("TSMRemoveDocumentProperty");
+	CFDataRef data;
+
+	if (docID == NULL || (propertyData == NULL && propertySize != 0))
+		return -50; /* paramErr */
+
+	pthread_mutex_lock(&g_carbon_state_lock);
+	if (g_tsm_doc_properties == NULL) {
+		g_tsm_doc_properties = CFDictionaryCreateMutable(
+		    kCFAllocatorDefault, 0, NULL, &kCFTypeDictionaryValueCallBacks);
+	}
+	if (g_tsm_doc_properties == NULL) {
+		pthread_mutex_unlock(&g_carbon_state_lock);
+		return -108; /* memFullErr */
+	}
+	data = CFDataCreate(kCFAllocatorDefault, (const UInt8 *)propertyData,
+	    (CFIndex)propertySize);
+	if (data != NULL) {
+		CFDictionarySetValue(g_tsm_doc_properties,
+		    (const void *)(uintptr_t)propertyTag, data);
+		CFRelease(data);
+	}
+	pthread_mutex_unlock(&g_carbon_state_lock);
+	return 0; /* noErr */
 }
 
-void
-TSMSetDocumentProperty(void)
+int32_t
+TSMGetDocumentProperty(void *docID, uint32_t propertyTag, uint32_t bufferSize,
+    uint32_t *actualSize, void *propertyBuffer)
 {
-	carbon_unimplemented("TSMSetDocumentProperty");
+	CFDataRef data;
+	CFIndex len;
+
+	if (docID == NULL)
+		return -50; /* paramErr */
+
+	pthread_mutex_lock(&g_carbon_state_lock);
+	data = g_tsm_doc_properties
+	    ? (CFDataRef)CFDictionaryGetValue(g_tsm_doc_properties,
+	          (const void *)(uintptr_t)propertyTag)
+	    : NULL;
+	if (data == NULL) {
+		pthread_mutex_unlock(&g_carbon_state_lock);
+		return -2528; /* tsmDocPropertyNotFoundErr */
+	}
+	len = CFDataGetLength(data);
+	if (actualSize != NULL)
+		*actualSize = (uint32_t)len;
+	if (propertyBuffer != NULL && bufferSize > 0) {
+		uint32_t copyLen = ((uint32_t)len < bufferSize)
+		    ? (uint32_t)len : bufferSize;
+		memcpy(propertyBuffer, CFDataGetBytePtr(data), copyLen);
+	}
+	pthread_mutex_unlock(&g_carbon_state_lock);
+	return 0; /* noErr */
+}
+
+int32_t
+TSMRemoveDocumentProperty(void *docID, uint32_t propertyTag)
+{
+	int32_t err = -2528; /* tsmDocPropertyNotFoundErr */
+
+	if (docID == NULL)
+		return -50; /* paramErr */
+
+	pthread_mutex_lock(&g_carbon_state_lock);
+	if (g_tsm_doc_properties != NULL &&
+	    CFDictionaryContainsKey(g_tsm_doc_properties,
+	        (const void *)(uintptr_t)propertyTag)) {
+		CFDictionaryRemoveValue(g_tsm_doc_properties,
+		    (const void *)(uintptr_t)propertyTag);
+		err = 0; /* noErr */
+	}
+	pthread_mutex_unlock(&g_carbon_state_lock);
+	return err;
 }

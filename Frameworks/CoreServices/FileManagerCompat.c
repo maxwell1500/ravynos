@@ -64,9 +64,20 @@ enum {
 #define kTemporaryFolderType		FOURCC('t','e','m','p')
 #define kCachesFolderType		FOURCC('c','a','c','h')
 #define kApplicationSupportFolderType	FOURCC('a','s','u','p')
-#define kDocumentsFolderType		FOURCC('d','o','c','u')
+#define kDocumentsFolderType		FOURCC('d','o','c','s')
+#define kCarbonDocumentsFolderType	FOURCC('d','o','c','u')
+#define kApplicationsFolderType		FOURCC('a','p','p','s')
+#define kUtilitiesFolderType		((OSType)0x757469C4u)
 #define kDomainLibraryFolderType	FOURCC('d','l','i','b')
 #define kLibraryFolderType		FOURCC('l','i','b','f')
+#define kDomainTopLevelFolderType	FOURCC('d','t','o','p')
+#define kUsersFolderType		FOURCC('u','s','r','s')
+#define kCurrentUserFolderType		FOURCC('c','u','s','r')
+#define kSharedUserDataFolderType	FOURCC('s','d','a','t')
+#define kLogsFolderType			FOURCC('l','o','g','s')
+#define kThemesFolderType		FOURCC('t','h','m','e')
+#define kFavoritesFolderType		FOURCC('f','a','v','s')
+#define kDesktopPicturesFolderType	FOURCC('d','t','p',' ')
 
 static const char *
 user_home(void)
@@ -246,9 +257,54 @@ FSFindFolder(SInt16 vRefNum, OSType folderType, Boolean createFolder,
 		snprintf(path, sizeof(path), "%s/Desktop", home);
 		break;
 	case kDocumentsFolderType:
+	case kCarbonDocumentsFolderType:
 		if (home == NULL)
 			return (fnfErr);
 		snprintf(path, sizeof(path), "%s/Documents", home);
+		break;
+	case kCurrentUserFolderType:
+		if (home == NULL)
+			return (fnfErr);
+		snprintf(path, sizeof(path), "%s", home);
+		break;
+	case kUsersFolderType:
+		snprintf(path, sizeof(path), "/Users");
+		break;
+	case kSharedUserDataFolderType:
+		snprintf(path, sizeof(path), "/Users/Shared");
+		break;
+	case kApplicationsFolderType:
+		if (user && home != NULL)
+			snprintf(path, sizeof(path), "%s/Applications", home);
+		else
+			snprintf(path, sizeof(path), "/Applications");
+		break;
+	case kUtilitiesFolderType:
+		snprintf(path, sizeof(path), "/Applications/Utilities");
+		break;
+	case kDesktopPicturesFolderType:
+		snprintf(path, sizeof(path), "/System/Library/Desktop Pictures");
+		break;
+	case kDomainTopLevelFolderType:
+		snprintf(path, sizeof(path), "%s",
+		    (vRefNum == kLocalDomain) ? "/" : root);
+		break;
+	case kLogsFolderType:
+		if (user)
+			snprintf(path, sizeof(path), "%s/Library/Logs", home);
+		else
+			snprintf(path, sizeof(path), "/var/log");
+		break;
+	case kThemesFolderType:
+		if (user)
+			snprintf(path, sizeof(path), "%s/Library/Themes", home);
+		else
+			snprintf(path, sizeof(path), "%s/Themes", root);
+		break;
+	case kFavoritesFolderType:
+		if (home == NULL)
+			return (fnfErr);
+		snprintf(path, sizeof(path), "%s/Library/Favorites", home);
 		break;
 	case kTrashFolderType:
 		if (home == NULL)

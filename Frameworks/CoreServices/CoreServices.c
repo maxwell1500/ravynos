@@ -10,27 +10,9 @@ int __stub(void)
     return 0;
 }
 
-/* Scheme-handler lookups (LSCopyAllHandlersForURLScheme and friends) live
- * in LaunchServices.framework, which CoreServices re-exports; no stubs here
- * so the real registry answers instead of "no handler". */
-
-CFURLRef LSCopyApplicationForMIMEType(CFStringRef inMIMEType, uint32_t inRoleMask, CFErrorRef *outError)
-{
-    static int logged = 0;
-    if (!logged) {
-        logged = 1;
-        fprintf(stderr, "[compat] CoreServices: LSCopyApplicationForMIMEType has no handler registry; returning NULL\n");
-    }
-    if (outError)
-        *outError = NULL;
-    return NULL;
-}
-CFURLRef LSCopyDefaultApplicationURLForContentType(CFStringRef inContentType, uint32_t inRoleMask, CFErrorRef *outError)
-{
-    if (outError)
-        *outError = NULL;
-    return NULL;
-}
+/* Scheme, MIME, and content-type handler lookups live in
+ * LaunchServices.framework, which CoreServices re-exports; keep them out of
+ * CoreServices.c so the real LaunchServices database answers directly. */
 
 /* Pre-10.15 LaunchServices application lookups used by Gecko / XUL.
  * In ravynOS, default handlers are not in a system database, so report the

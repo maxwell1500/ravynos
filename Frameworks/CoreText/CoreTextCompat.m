@@ -28,6 +28,7 @@ extern int CFDataGetBytePtrIsOK(void);/*
 
 static CFArrayRef ravyn_wrap_array(CFArrayRef array);
 static CFArrayRef ravyn_wrap_nsarray(NSArray *array);
+uint32_t CTFontGetSymbolicTraits(CTFontRef font);
 
 NSString * const kCTFontAttributeName = @"kCTFontAttributeName";
 NSString * const kCTFontCollectionRemoveDuplicatesOption = @"kCTFontCollectionRemoveDuplicatesOption";
@@ -341,6 +342,57 @@ CTFontDescriptorCopyAttribute(CTFontDescriptorRef descriptor,
     return (value != NULL) ? CFRetain(value) : NULL;
 }
 
+static uint32_t
+ravyn_traits_for_face(NSString *name)
+{
+    uint32_t traits = 0;
+
+    if (name == nil) {
+        return 0;
+    }
+    if ([name rangeOfString:@"Italic" options:NSCaseInsensitiveSearch].location != NSNotFound ||
+        [name rangeOfString:@"Oblique" options:NSCaseInsensitiveSearch].location != NSNotFound) {
+        traits |= (1U << 0);
+    }
+    if ([name rangeOfString:@"Bold" options:NSCaseInsensitiveSearch].location != NSNotFound ||
+        [name rangeOfString:@"Black" options:NSCaseInsensitiveSearch].location != NSNotFound ||
+        [name rangeOfString:@"Heavy" options:NSCaseInsensitiveSearch].location != NSNotFound) {
+        traits |= (1U << 1);
+    }
+    if ([name rangeOfString:@"Mono" options:NSCaseInsensitiveSearch].location != NSNotFound ||
+        [name rangeOfString:@"Courier" options:NSCaseInsensitiveSearch].location != NSNotFound ||
+        [name rangeOfString:@"Menlo" options:NSCaseInsensitiveSearch].location != NSNotFound ||
+        [name rangeOfString:@"Consolas" options:NSCaseInsensitiveSearch].location != NSNotFound) {
+        traits |= (1U << 10);
+    }
+    return traits;
+}
+
+static CFDictionaryRef
+ravyn_traits_dict_for_traits(uint32_t symTraits)
+{
+    CFMutableDictionaryRef dict = CFDictionaryCreateMutable(NULL, 4,
+        &kCFTypeDictionaryKeyCallBacks, &kCFTypeDictionaryValueCallBacks);
+    int32_t sym = (int32_t)symTraits;
+    double weight = (symTraits & (1U << 1)) ? 0.4 : 0.0;
+    double width = 0.0;
+    double slant = (symTraits & (1U << 0)) ? 0.1 : 0.0;
+    CFNumberRef nSym = CFNumberCreate(NULL, kCFNumberSInt32Type, &sym);
+    CFNumberRef nWeight = CFNumberCreate(NULL, kCFNumberDoubleType, &weight);
+    CFNumberRef nWidth = CFNumberCreate(NULL, kCFNumberDoubleType, &width);
+    CFNumberRef nSlant = CFNumberCreate(NULL, kCFNumberDoubleType, &slant);
+
+    CFDictionarySetValue(dict, kCTFontSymbolicTrait, nSym);
+    CFDictionarySetValue(dict, kCTFontWeightTrait, nWeight);
+    CFDictionarySetValue(dict, kCTFontWidthTrait, nWidth);
+    CFDictionarySetValue(dict, kCTFontSlantTrait, nSlant);
+    CFRelease(nSym);
+    CFRelease(nWeight);
+    CFRelease(nWidth);
+    CFRelease(nSlant);
+    return dict;
+}
+
 CFArrayRef
 CTFontDescriptorCreateMatchingFontDescriptors(CTFontDescriptorRef descriptor,
     CFSetRef mandatoryAttributes)
@@ -348,6 +400,9 @@ CTFontDescriptorCreateMatchingFontDescriptors(CTFontDescriptorRef descriptor,
     CFMutableArrayRef result;
     CFStringRef requestedName = NULL;
     CFStringRef requestedFamily = NULL;
+    CFDictionaryRef requestedTraitsDict = NULL;
+    uint32_t requestedSymTraits = 0;
+    Boolean hasRequestedTraits = false;
     NSArray *known;
     NSUInteger i, count;
 
@@ -360,6 +415,20 @@ CTFontDescriptorCreateMatchingFontDescriptors(CTFontDescriptorRef descriptor,
         kCTFontNameAttribute);
     requestedFamily = (CFStringRef)CTFontDescriptorCopyAttribute(descriptor,
         kCTFontFamilyNameAttribute);
+    requestedTraitsDict = (CFDictionaryRef)CTFontDescriptorCopyAttribute(descriptor,
+        kCTFontTraitsAttribute);
+    if (requestedTraitsDict != NULL &&
+        CFGetTypeID(requestedTraitsDict) == CFDictionaryGetTypeID()) {
+        CFNumberRef nSym = (CFNumberRef)CFDictionaryGetValue(requestedTraitsDict,
+            kCTFontSymbolicTrait);
+        if (nSym != NULL && CFGetTypeID(nSym) == CFNumberGetTypeID()) {
+            int32_t v = 0;
+            if (CFNumberGetValue(nSym, kCFNumberSInt32Type, &v)) {
+                requestedSymTraits = (uint32_t)v;
+                hasRequestedTraits = true;
+            }
+        }
+    }
 
     known = O2FontKnownFontNames();
     count = [known count];
@@ -368,19 +437,24 @@ CTFontDescriptorCreateMatchingFontDescriptors(CTFontDescriptorRef descriptor,
         NSRange dash = [face rangeOfString:@"-"];
         NSString *family = (dash.location == NSNotFound)
             ? face : [face substringToIndex:dash.location];
+        uint32_t faceTraits = ravyn_traits_for_face(face);
         Boolean nameMatches = (requestedName == NULL)
             || [(NSString *)requestedName isEqualToString:face];
         Boolean familyMatches = (requestedFamily == NULL)
             || [(NSString *)requestedFamily caseInsensitiveCompare:family]
                 == NSOrderedSame;
+        Boolean traitsMatch = !hasRequestedTraits
+            || ((faceTraits & ((1U << 0) | (1U << 1))) ==
+                (requestedSymTraits & ((1U << 0) | (1U << 1))));
 
-        if (nameMatches && familyMatches) {
+        if (nameMatches && familyMatches && traitsMatch) {
             CFMutableDictionaryRef attributes;
             CFNumberRef number;
+            CFDictionaryRef traitsDict;
             double size = 12.0;
             CTFontDescriptorRef match;
 
-            attributes = CFDictionaryCreateMutable(NULL, 3,
+            attributes = CFDictionaryCreateMutable(NULL, 4,
                 &kCFTypeDictionaryKeyCallBacks,
                 &kCFTypeDictionaryValueCallBacks);
             CFDictionarySetValue(attributes, kCTFontNameAttribute, face);
@@ -389,6 +463,9 @@ CTFontDescriptorCreateMatchingFontDescriptors(CTFontDescriptorRef descriptor,
             number = CFNumberCreate(NULL, kCFNumberDoubleType, &size);
             CFDictionarySetValue(attributes, kCTFontSizeAttribute, number);
             CFRelease(number);
+            traitsDict = ravyn_traits_dict_for_traits(faceTraits);
+            CFDictionarySetValue(attributes, kCTFontTraitsAttribute, traitsDict);
+            CFRelease(traitsDict);
             match = ravyn_fd_create(attributes);
             CFRelease(attributes);
             if (match != NULL) {
@@ -402,6 +479,9 @@ CTFontDescriptorCreateMatchingFontDescriptors(CTFontDescriptorRef descriptor,
     }
     if (requestedFamily != NULL) {
         CFRelease(requestedFamily);
+    }
+    if (requestedTraitsDict != NULL) {
+        CFRelease(requestedTraitsDict);
     }
     return result;
 }
@@ -499,15 +579,53 @@ CTFontCreateCopyWithSymbolicTraits(CTFontRef font, CGFloat size,
     const CGAffineTransform *matrix, CTFontSymbolicTraits symTraitValue,
     CTFontSymbolicTraits symTraitMask)
 {
-    static Boolean logged = false;
+    if (font == NULL) {
+        return NULL;
+    }
+    if (size == 0.0) {
+        size = CTFontGetSize(font);
+    }
 
-    (void)symTraitValue;
-    (void)symTraitMask;
-    if (!logged) {
-        logged = true;
-        fprintf(stderr,
-            "[compat] CoreText: symbolic traits are not synthesised; "
-            "returning the base face\n");
+    uint32_t currentTraits = CTFontGetSymbolicTraits(font);
+    uint32_t targetTraits = (currentTraits & ~(uint32_t)symTraitMask) |
+        ((uint32_t)symTraitValue & (uint32_t)symTraitMask);
+    uint32_t styleMask = (1U << 0) | (1U << 1);
+    CFStringRef familyRef = CTFontCopyFamilyName(font);
+    NSString *familyName = (NSString *)familyRef;
+    NSString *bestFace = nil;
+
+    if (familyName != nil) {
+        NSArray *known = O2FontKnownFontNames();
+        NSUInteger i, count = [known count];
+        for (i = 0; i < count; i++) {
+            NSString *face = [known objectAtIndex:i];
+            NSRange dash = [face rangeOfString:@"-"];
+            NSString *faceFamily = (dash.location == NSNotFound)
+                ? face : [face substringToIndex:dash.location];
+            if ([faceFamily caseInsensitiveCompare:familyName] != NSOrderedSame) {
+                continue;
+            }
+            uint32_t faceTraits = ravyn_traits_for_face(face);
+            if ((faceTraits & (uint32_t)symTraitMask) ==
+                (targetTraits & (uint32_t)symTraitMask)) {
+                if ((faceTraits & styleMask) == (targetTraits & styleMask)) {
+                    bestFace = face;
+                    break;
+                }
+                if (bestFace == nil) {
+                    bestFace = face;
+                }
+            }
+        }
+    }
+    if (familyRef != NULL) {
+        CFRelease(familyRef);
+    }
+    if (bestFace != nil) {
+        CTFontRef matched = CTFontCreateWithName((CFStringRef)bestFace, size, matrix);
+        if (matched != NULL) {
+            return matched;
+        }
     }
     return CTFontCreateCopyWithAttributes(font, size, matrix, NULL);
 }
@@ -642,16 +760,20 @@ ravyn_descriptors_for_known_fonts(void)
             ? name : [name substringToIndex:dash.location];
         CFMutableDictionaryRef attributes;
         CFNumberRef size;
+        CFDictionaryRef traitsDict;
         double pointSize = 12.0;
         CTFontDescriptorRef descriptor;
 
-        attributes = CFDictionaryCreateMutable(NULL, 2,
+        attributes = CFDictionaryCreateMutable(NULL, 4,
             &kCFTypeDictionaryKeyCallBacks, &kCFTypeDictionaryValueCallBacks);
         CFDictionarySetValue(attributes, kCTFontNameAttribute, name);
         CFDictionarySetValue(attributes, kCTFontFamilyNameAttribute, family);
         size = CFNumberCreate(NULL, kCFNumberDoubleType, &pointSize);
         CFDictionarySetValue(attributes, kCTFontSizeAttribute, size);
         CFRelease(size);
+        traitsDict = ravyn_traits_dict_for_traits(ravyn_traits_for_face(name));
+        CFDictionarySetValue(attributes, kCTFontTraitsAttribute, traitsDict);
+        CFRelease(traitsDict);
 
         descriptor = ravyn_fd_create(attributes);
         CFRelease(attributes);
@@ -915,11 +1037,7 @@ CTFontGetSymbolicTraits(CTFontRef font)
         return 0;
     NSString *name = (NSString *)[(KTFont *)font copyName];
     if (name != nil) {
-        if ([name rangeOfString:@"Bold" options:NSCaseInsensitiveSearch].location != NSNotFound)
-            traits |= (1U << 1);
-        if ([name rangeOfString:@"Italic" options:NSCaseInsensitiveSearch].location != NSNotFound ||
-            [name rangeOfString:@"Oblique" options:NSCaseInsensitiveSearch].location != NSNotFound)
-            traits |= (1U << 0);
+        traits = ravyn_traits_for_face(name);
         [name release];
     }
     return traits;
@@ -928,25 +1046,7 @@ CTFontGetSymbolicTraits(CTFontRef font)
 CFDictionaryRef
 CTFontCopyTraits(CTFontRef font)
 {
-    CFMutableDictionaryRef dict = CFDictionaryCreateMutable(NULL, 4,
-        &kCFTypeDictionaryKeyCallBacks, &kCFTypeDictionaryValueCallBacks);
-    int32_t sym = (int32_t)CTFontGetSymbolicTraits(font);
-    double weight = (sym & (1 << 1)) ? 0.4 : 0.0;
-    double width = 0.0;
-    double slant = (sym & (1 << 0)) ? 0.1 : 0.0;
-    CFNumberRef nSym = CFNumberCreate(NULL, kCFNumberSInt32Type, &sym);
-    CFNumberRef nWeight = CFNumberCreate(NULL, kCFNumberDoubleType, &weight);
-    CFNumberRef nWidth = CFNumberCreate(NULL, kCFNumberDoubleType, &width);
-    CFNumberRef nSlant = CFNumberCreate(NULL, kCFNumberDoubleType, &slant);
-    CFDictionarySetValue(dict, kCTFontSymbolicTrait, nSym);
-    CFDictionarySetValue(dict, kCTFontWeightTrait, nWeight);
-    CFDictionarySetValue(dict, kCTFontWidthTrait, nWidth);
-    CFDictionarySetValue(dict, kCTFontSlantTrait, nSlant);
-    CFRelease(nSym);
-    CFRelease(nWeight);
-    CFRelease(nWidth);
-    CFRelease(nSlant);
-    return dict;
+    return ravyn_traits_dict_for_traits(CTFontGetSymbolicTraits(font));
 }
 
 CFStringRef

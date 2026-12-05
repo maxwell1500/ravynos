@@ -7,8 +7,12 @@
  * records these, even though they originated in CarbonCore.
  */
 #include <CoreFoundation/CoreFoundation.h>
+#include <dirent.h>
+#include <errno.h>
 #include <stdlib.h>
 #include <string.h>
+#include <sys/stat.h>
+#include <unistd.h>
 
 typedef char **Handle;
 typedef int16_t OSErr;
@@ -48,12 +52,181 @@ Size GetAliasSizeFromPtr(const void *alias)
 	return 0;
 }
 
-OSErr FSGetCatalogInfo(const void *ref, uint32_t bitmap, void *catalogInfo,
-    void *volume, void *parentRef, void *spec)
+#pragma pack(push, 2)
+typedef struct {
+	uint8_t opaque[80];
+} RavynFSRef;
+
+typedef struct {
+	uint16_t highSeconds;
+	uint32_t lowSeconds;
+	int16_t fraction;
+} RavynUTCDateTime;
+
+typedef struct {
+	uint16_t length;
+	uint16_t unicode[255];
+} RavynHFSUniStr255;
+
+typedef struct {
+	uint32_t userID;
+	uint32_t groupID;
+	uint8_t reserved1;
+	uint8_t userAccess;
+	uint16_t mode;
+	void *fileSec;
+} RavynFSPermissionInfo;
+
+typedef struct {
+	uint16_t nodeFlags;
+	int16_t volume;
+	uint32_t parentDirID;
+	uint32_t nodeID;
+	uint8_t sharingFlags;
+	uint8_t userPrivileges;
+	uint8_t reserved1;
+	uint8_t reserved2;
+	RavynUTCDateTime createDate;
+	RavynUTCDateTime contentModDate;
+	RavynUTCDateTime attributeModDate;
+	RavynUTCDateTime accessDate;
+	RavynUTCDateTime backupDate;
+	RavynFSPermissionInfo permissions;
+	uint8_t finderInfo[16];
+	uint8_t extFinderInfo[16];
+	uint64_t dataLogicalSize;
+	uint64_t dataPhysicalSize;
+	uint64_t rsrcLogicalSize;
+	uint64_t rsrcPhysicalSize;
+	uint32_t valence;
+	uint32_t textEncodingHint;
+} RavynFSCatalogInfo;
+#pragma pack(pop)
+
+static void
+unix_time_to_utc(time_t t, RavynUTCDateTime *out)
 {
-	(void)ref; (void)bitmap; (void)catalogInfo; (void)volume;
-	(void)parentRef; (void)spec;
-	return -43;		/* fnfErr: no catalog */
+	/* Seconds between 1904-01-01 and 1970-01-01. */
+	uint64_t mac_sec = (t >= 0) ? ((uint64_t)t + 2082844800ULL) : 2082844800ULL;
+	out->highSeconds = (uint16_t)(mac_sec >> 32);
+	out->lowSeconds = (uint32_t)(mac_sec & 0xFFFFFFFFu);
+	out->fraction = 0;
+}
+
+static void
+fill_hfs_unistr(const char *utf8, RavynHFSUniStr255 *out)
+{
+	size_t i, len;
+	memset(out, 0, sizeof(*out));
+	if (utf8 == NULL)
+		return;
+	len = strlen(utf8);
+	if (len > 255)
+		len = 255;
+	for (i = 0; i < len; i++)
+		out->unicode[i] = (uint8_t)utf8[i];
+	out->length = (uint16_t)len;
+}
+
+OSErr FSGetCatalogInfo(const void *ref, uint32_t bitmap, void *catalogInfo,
+    void *outName, void *fsSpec, void *parentRef)
+{
+	const RavynFSRef *fsRef = (const RavynFSRef *)ref;
+	const char *path;
+	struct stat st;
+	const char *slash;
+	char parentPath[80];
+	(void)fsSpec;
+
+	if (fsRef == NULL)
+		return -50; /* paramErr */
+	path = (const char *)fsRef->opaque;
+	if (memchr(path, '\0', sizeof(fsRef->opaque)) == NULL || path[0] == '\0')
+		return -50;
+	if (stat(path, &st) != 0)
+		return -43; /* fnfErr */
+
+	if (catalogInfo != NULL) {
+		RavynFSCatalogInfo *info = (RavynFSCatalogInfo *)catalogInfo;
+		memset(info, 0, sizeof(*info));
+
+		if (bitmap & 0x0002u) { /* kFSCatInfoNodeFlags */
+			if (S_ISDIR(st.st_mode))
+				info->nodeFlags |= 0x0010u; /* kFSNodeIsDirectoryMask */
+			if (access(path, W_OK) != 0)
+				info->nodeFlags |= 0x0001u; /* kFSNodeLockedMask */
+		}
+		if (bitmap & 0x0004u) /* kFSCatInfoVolume */
+			info->volume = 1;
+		if (bitmap & 0x0010u) /* kFSCatInfoNodeID */
+			info->nodeID = (uint32_t)st.st_ino;
+		if (bitmap & 0x0020u) /* kFSCatInfoCreateDate */
+			unix_time_to_utc(st.st_birthtimespec.tv_sec, &info->createDate);
+		if (bitmap & 0x0040u) /* kFSCatInfoContentMod */
+			unix_time_to_utc(st.st_mtimespec.tv_sec, &info->contentModDate);
+		if (bitmap & 0x0080u) /* kFSCatInfoAttrMod */
+			unix_time_to_utc(st.st_ctimespec.tv_sec, &info->attributeModDate);
+		if (bitmap & 0x0100u) /* kFSCatInfoAccessDate */
+			unix_time_to_utc(st.st_atimespec.tv_sec, &info->accessDate);
+		if (bitmap & 0x0400u) { /* kFSCatInfoPermissions */
+			uint8_t ua = 0;
+			info->permissions.userID = st.st_uid;
+			info->permissions.groupID = st.st_gid;
+			info->permissions.mode = st.st_mode;
+			if (access(path, R_OK) == 0) ua |= 0x04u;
+			if (access(path, W_OK) == 0) ua |= 0x02u;
+			if (access(path, X_OK) == 0) ua |= 0x01u;
+			info->permissions.userAccess = ua;
+		}
+		if (bitmap & 0x4000u) { /* kFSCatInfoDataSizes */
+			if (S_ISREG(st.st_mode)) {
+				info->dataLogicalSize = (uint64_t)st.st_size;
+				info->dataPhysicalSize = (uint64_t)st.st_blocks * 512ULL;
+			}
+		}
+		if ((bitmap & 0x2000u) && S_ISDIR(st.st_mode)) { /* kFSCatInfoValence */
+			DIR *dir = opendir(path);
+			uint32_t count = 0;
+			if (dir != NULL) {
+				struct dirent *ent;
+				while ((ent = readdir(dir)) != NULL) {
+					if (strcmp(ent->d_name, ".") != 0 && strcmp(ent->d_name, "..") != 0)
+						count++;
+				}
+				closedir(dir);
+			}
+			info->valence = count;
+		}
+		if (bitmap & 0x0001u) /* kFSCatInfoTextEncoding */
+			info->textEncodingHint = 0x08000100u; /* kCFStringEncodingUTF8 */
+	}
+
+	slash = strrchr(path, '/');
+	if (outName != NULL) {
+		const char *base = slash ? (slash[1] ? slash + 1 : "/") : path;
+		fill_hfs_unistr(base, (RavynHFSUniStr255 *)outName);
+	}
+	if (parentRef != NULL || (catalogInfo != NULL && (bitmap & 0x0008u))) {
+		struct stat pst;
+		if (slash == NULL || slash == path) {
+			snprintf(parentPath, sizeof(parentPath), "/");
+		} else {
+			size_t plen = (size_t)(slash - path);
+			if (plen >= sizeof(parentPath))
+				plen = sizeof(parentPath) - 1;
+			memcpy(parentPath, path, plen);
+			parentPath[plen] = '\0';
+		}
+		if (catalogInfo != NULL && (bitmap & 0x0008u) && stat(parentPath, &pst) == 0)
+			((RavynFSCatalogInfo *)catalogInfo)->parentDirID = (uint32_t)pst.st_ino;
+		if (parentRef != NULL) {
+			RavynFSRef *pref = (RavynFSRef *)parentRef;
+			memset(pref, 0, sizeof(*pref));
+			strlcpy((char *)pref->opaque, parentPath, sizeof(pref->opaque));
+		}
+	}
+
+	return 0; /* noErr */
 }
 
 typedef struct {
@@ -334,8 +507,46 @@ OSStatus UCKeyTranslate(const void *keyLayout, uint16_t keyCode,
 
 CFStringRef UTTypeCopyDescription(CFStringRef identifier)
 {
-	(void)identifier;
-	return NULL;		/* no localized type database */
+	static const struct {
+		const char *uti;
+		const char *desc;
+	} table[] = {
+		{ "public.item", "Item" },
+		{ "public.content", "Document Content" },
+		{ "public.data", "Data" },
+		{ "public.directory", "Folder" },
+		{ "public.folder", "Folder" },
+		{ "public.plain-text", "Plain Text Document" },
+		{ "public.utf8-plain-text", "Plain Text Document" },
+		{ "public.html", "HTML Document" },
+		{ "public.xml", "XML Document" },
+		{ "public.json", "JSON Document" },
+		{ "public.png", "PNG Image" },
+		{ "public.jpeg", "JPEG Image" },
+		{ "public.gif", "GIF Image" },
+		{ "public.tiff", "TIFF Image" },
+		{ "public.svg-image", "SVG Image" },
+		{ "com.adobe.pdf", "PDF Document" },
+		{ "com.apple.application-bundle", "Application" },
+		{ "public.archive", "Archive" },
+		{ "public.executable", "Executable" }
+	};
+	char buf[256];
+
+	if (identifier == NULL)
+		return NULL;
+	if (CFStringGetCString(identifier, buf, sizeof(buf), kCFStringEncodingUTF8)) {
+		for (size_t i = 0; i < sizeof(table) / sizeof(table[0]); i++) {
+			if (strcmp(buf, table[i].uti) == 0)
+				return CFStringCreateWithCString(kCFAllocatorDefault,
+				    table[i].desc, kCFStringEncodingUTF8);
+		}
+		const char *dot = strrchr(buf, '.');
+		if (dot && dot[1])
+			return CFStringCreateWithCString(kCFAllocatorDefault,
+			    dot + 1, kCFStringEncodingUTF8);
+	}
+	return CFStringCreateCopy(kCFAllocatorDefault, identifier);
 }
 
 void *MDItemCreate(CFAllocatorRef allocator, CFStringRef path)

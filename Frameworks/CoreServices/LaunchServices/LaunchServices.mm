@@ -1424,30 +1424,90 @@ extern "C" CFURLRef LSCopyDefaultApplicationURLForURL(CFURLRef inURL, LSRolesMas
     return (__bridge_retained CFURLRef)handlerURL;
 }
 
-/* Pre-10.6 MIME handler lookup.  There is no MIME handler registry yet, so
- * return the honest answer instead of aborting the process on a missing
- * symbol.  Firefox calls this while initializing the browser window. */
-extern "C" CFURLRef LSCopyApplicationForMIMEType(CFStringRef inMIMEType, LSRolesMask inRoleMask, CFErrorRef *outError)
-{
-    static int logged = 0;
-    if (!logged) {
-        logged = 1;
-        fprintf(stderr, "[compat] LaunchServices: LSCopyApplicationForMIMEType has no handler registry; returning NULL\n");
+/* Scan registered apps for one handling any UTI in utis OR MIME type in mimeType. */
+static NSArray *LSFindAppsForContentTypesOrMIME(NSArray *utis, NSString *mimeType, LSRolesMask inRoleMask) {
+    NSMutableArray *found = [NSMutableArray array];
+    sqlite3 *pDB = 0;
+    if(sqlite3_open([[LaunchServices database] UTF8String], &pDB) != SQLITE_OK) {
+        sqlite3_close(pDB);
+        return found;
     }
-    if (outError)
-        *outError = NULL;
-    return NULL;
+    sqlite3_stmt *stmt = NULL;
+    if(sqlite3_prepare_v2(pDB, "SELECT apprecord FROM applications", -1, &stmt, NULL) != SQLITE_OK) {
+        sqlite3_close(pDB);
+        return found;
+    }
+    while(sqlite3_step(stmt) == SQLITE_ROW) {
+        NSData *blob = [[NSData alloc]
+            initWithBytes:sqlite3_column_blob(stmt, 0)
+            length:sqlite3_column_bytes(stmt, 0)];
+        LSAppRecord *rec = [NSKeyedUnarchiver unarchiveObjectWithData:blob];
+        if(rec == nil) continue;
+        for(NSDictionary *docType in [rec documentTypes]) {
+            if(!_acceptsRole([docType objectForKey:(__bridge NSString *)kCFBundleTypeRoleKey], inRoleMask))
+                continue;
+            BOOL matched = NO;
+            if(mimeType != nil) {
+                NSArray *mimes = [docType objectForKey:@"CFBundleTypeMIMETypes"];
+                if([mimes count] && _acceptsThing(mimes, mimeType))
+                    matched = YES;
+            }
+            if(!matched && [utis count]) {
+                NSArray *ctypes = [docType objectForKey:(__bridge NSString *)kLSItemContentTypesKey];
+                NSArray *exts = [docType objectForKey:(__bridge NSString *)kCFBundleTypeExtensionsKey];
+                for(NSString *u in utis) {
+                    if([ctypes count] && _acceptsThing(ctypes, u)) {
+                        matched = YES;
+                        break;
+                    }
+                    if([exts count]) {
+                        CFArrayRef tags = UTTypeCopyAllTagsWithClass((__bridge CFStringRef)u, kUTTagClassFilenameExtension);
+                        if(tags != NULL) {
+                            for(NSString *ext in (__bridge NSArray *)tags) {
+                                if(_acceptsThing(exts, ext)) {
+                                    matched = YES;
+                                    break;
+                                }
+                            }
+                            CFRelease(tags);
+                        }
+                    }
+                    if(matched) break;
+                }
+            }
+            if(matched) {
+                if([rec URL] != nil)
+                    [found addObject:[rec URL]];
+                break;
+            }
+        }
+    }
+    sqlite3_finalize(stmt);
+    sqlite3_close(pDB);
+    return found;
 }
 
-/* 10.6+: default application for a content type. */
+extern "C" CFURLRef LSCopyApplicationForMIMEType(CFStringRef inMIMEType, LSRolesMask inRoleMask, CFErrorRef *outError)
+{
+    if (outError) *outError = NULL;
+    if (inMIMEType == NULL) return NULL;
+    _LSInitializeDatabase();
+    NSString *mime = [LSSafeNSStringFromCFString(inMIMEType) lowercaseString];
+    CFArrayRef utis = UTTypeCreateAllIdentifiersForTag(kUTTagClassMIMEType, (__bridge CFStringRef)mime, NULL);
+    NSArray *utiList = utis ? (__bridge NSArray *)utis : nil;
+    NSArray *apps = LSFindAppsForContentTypesOrMIME(utiList, mime, inRoleMask);
+    NSURL *handlerURL = [apps firstObject];
+    if (utis) CFRelease(utis);
+    return handlerURL ? (__bridge_retained CFURLRef)handlerURL : NULL;
+}
+
 extern "C" CFURLRef LSCopyDefaultApplicationURLForContentType(CFStringRef inContentType, LSRolesMask inRoleMask, CFErrorRef *outError)
 {
-    static int logged = 0;
-    if (!logged) {
-        logged = 1;
-        fprintf(stderr, "[compat] LaunchServices: LSCopyDefaultApplicationURLForContentType has no handler registry; returning NULL\n");
-    }
-    if (outError)
-        *outError = NULL;
-    return NULL;
+    if (outError) *outError = NULL;
+    if (inContentType == NULL) return NULL;
+    _LSInitializeDatabase();
+    NSString *uti = LSSafeNSStringFromCFString(inContentType);
+    NSArray *apps = LSFindAppsForContentTypesOrMIME(uti ? @[uti] : nil, nil, inRoleMask);
+    NSURL *handlerURL = [apps firstObject];
+    return handlerURL ? (__bridge_retained CFURLRef)handlerURL : NULL;
 }
