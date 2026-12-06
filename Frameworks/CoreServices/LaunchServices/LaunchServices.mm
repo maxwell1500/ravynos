@@ -34,6 +34,7 @@
 #include <stdio.h>
 #include <dlfcn.h>
 #include <stdarg.h>
+#include <sys/stat.h>
 #include <unistd.h>
 #include <cstddef>
 
@@ -1510,4 +1511,221 @@ extern "C" CFURLRef LSCopyDefaultApplicationURLForContentType(CFStringRef inCont
     NSArray *apps = LSFindAppsForContentTypesOrMIME(uti ? @[uti] : nil, nil, inRoleMask);
     NSURL *handlerURL = [apps firstObject];
     return handlerURL ? (__bridge_retained CFURLRef)handlerURL : NULL;
+}
+
+typedef struct {
+    uint8_t opaque[80];
+} RavynLSFSRef;
+
+typedef struct {
+    uint32_t flags;
+    uint32_t filetype;
+    uint32_t creator;
+    uint32_t extension;
+} RavynLSItemInfoRecord;
+
+static NSString *LSPathFromFSRef(const void *inRef) {
+    if (inRef == NULL) return nil;
+    const RavynLSFSRef *ref = (const RavynLSFSRef *)inRef;
+    const char *p = (const char *)ref->opaque;
+    if (memchr(p, '\0', sizeof(ref->opaque)) == NULL || p[0] == '\0')
+        return nil;
+    return [NSString stringWithUTF8String:p];
+}
+
+static void LSFillFSRefFromPath(NSString *path, void *outRef) {
+    if (outRef == NULL) return;
+    RavynLSFSRef *ref = (RavynLSFSRef *)outRef;
+    memset(ref, 0, sizeof(*ref));
+    if (path != nil) {
+        const char *utf8 = [path UTF8String];
+        if (utf8 != NULL)
+            strlcpy((char *)ref->opaque, utf8, sizeof(ref->opaque));
+    }
+}
+
+extern "C" OSStatus LSGetApplicationForInfo(OSType inType, OSType inCreator,
+    CFStringRef inExtension, LSRolesMask inRoleMask, void *outAppRef, CFURLRef *outAppURL)
+{
+    (void)inType;
+    (void)inCreator;
+    if (outAppURL) *outAppURL = NULL;
+    _LSInitializeDatabase();
+
+    NSURL *handlerURL = nil;
+    if (inExtension != NULL) {
+        NSString *ext = [LSSafeNSStringFromCFString(inExtension) lowercaseString];
+        if ([ext hasPrefix:@"."])
+            ext = [ext substringFromIndex:1];
+        if ([ext length] > 0) {
+            CFArrayRef utis = UTTypeCreateAllIdentifiersForTag(
+                kUTTagClassFilenameExtension, (__bridge CFStringRef)ext, NULL);
+            NSArray *utiList = utis ? (__bridge NSArray *)utis : nil;
+            NSArray *apps = LSFindAppsForContentTypesOrMIME(utiList, nil, inRoleMask);
+            handlerURL = [apps firstObject];
+            if (utis) CFRelease(utis);
+
+            if (handlerURL == nil) {
+                /* Direct extension fallback across registered documentTypes. */
+                sqlite3 *pDB = 0;
+                if (sqlite3_open([[LaunchServices database] UTF8String], &pDB) == SQLITE_OK) {
+                    sqlite3_stmt *stmt = NULL;
+                    if (sqlite3_prepare_v2(pDB, "SELECT apprecord FROM applications", -1, &stmt, NULL) == SQLITE_OK) {
+                        while (sqlite3_step(stmt) == SQLITE_ROW && handlerURL == nil) {
+                            NSData *blob = [[NSData alloc]
+                                initWithBytes:sqlite3_column_blob(stmt, 0)
+                                length:sqlite3_column_bytes(stmt, 0)];
+                            LSAppRecord *rec = [NSKeyedUnarchiver unarchiveObjectWithData:blob];
+                            if (rec == nil) continue;
+                            for (NSDictionary *docType in [rec documentTypes]) {
+                                if (!_acceptsRole([docType objectForKey:(__bridge NSString *)kCFBundleTypeRoleKey], inRoleMask))
+                                    continue;
+                                NSArray *exts = [docType objectForKey:(__bridge NSString *)kCFBundleTypeExtensionsKey];
+                                if ([exts count] && _acceptsThing(exts, ext)) {
+                                    handlerURL = [rec URL];
+                                    break;
+                                }
+                            }
+                        }
+                        sqlite3_finalize(stmt);
+                    }
+                    sqlite3_close(pDB);
+                }
+            }
+        }
+    }
+
+    if (handlerURL == nil)
+        return kLSApplicationNotFoundErr;
+    if (outAppRef != NULL)
+        LSFillFSRefFromPath([handlerURL path], outAppRef);
+    if (outAppURL != NULL)
+        *outAppURL = (__bridge_retained CFURLRef)handlerURL;
+    return 0;
+}
+
+extern "C" OSStatus LSGetApplicationForItem(const void *inItemRef, LSRolesMask inRoleMask,
+    void *outAppRef, CFURLRef *outAppURL)
+{
+    if (outAppURL) *outAppURL = NULL;
+    NSString *path = LSPathFromFSRef(inItemRef);
+    if (path == nil)
+        return kLSApplicationNotFoundErr;
+    NSString *ext = [path pathExtension];
+    if ([ext length] == 0)
+        return kLSApplicationNotFoundErr;
+    return LSGetApplicationForInfo(0, 0, (__bridge CFStringRef)ext, inRoleMask, outAppRef, outAppURL);
+}
+
+extern "C" OSStatus LSCopyItemAttribute(CFURLRef inItemURL, LSRolesMask inRoleMask,
+    CFStringRef inAttributeName, CFTypeRef *outValue)
+{
+    (void)inRoleMask;
+    if (outValue) *outValue = NULL;
+    if (inItemURL == NULL || inAttributeName == NULL || outValue == NULL)
+        return -50; /* paramErr */
+
+    NSURL *url = LSSafeNSURLFromCFURL(inItemURL);
+    NSString *path = [url path];
+    if (path == nil)
+        return kLSApplicationNotFoundErr;
+
+    struct stat st;
+    if (stat([path UTF8String], &st) != 0)
+        return -43; /* fnfErr */
+
+    NSString *attr = LSSafeNSStringFromCFString(inAttributeName);
+    NSString *name = [path lastPathComponent];
+    NSString *ext = [path pathExtension];
+
+    if ([attr isEqualToString:@"LSItemDisplayName"] || [attr isEqualToString:@"LSItemFSName"]) {
+        *outValue = (__bridge_retained CFTypeRef)[name copy];
+        return 0;
+    }
+    if ([attr isEqualToString:@"LSItemExtension"]) {
+        *outValue = (__bridge_retained CFTypeRef)[ext copy];
+        return 0;
+    }
+    if ([attr isEqualToString:@"LSItemIsInvisible"]) {
+        *outValue = ([name hasPrefix:@"."]) ? kCFBooleanTrue : kCFBooleanFalse;
+        return 0;
+    }
+    if ([attr isEqualToString:@"LSItemExtensionIsHidden"]) {
+        *outValue = kCFBooleanFalse;
+        return 0;
+    }
+    if ([attr isEqualToString:@"LSItemSize"]) {
+        int64_t sz = (int64_t)st.st_size;
+        *outValue = CFNumberCreate(kCFAllocatorDefault, kCFNumberSInt64Type, &sz);
+        return 0;
+    }
+    if ([attr isEqualToString:@"LSItemContentType"]) {
+        if (S_ISDIR(st.st_mode)) {
+            if ([ext caseInsensitiveCompare:@"app"] == NSOrderedSame)
+                *outValue = CFStringCreateCopy(kCFAllocatorDefault, CFSTR("com.apple.application-bundle"));
+            else
+                *outValue = CFStringCreateCopy(kCFAllocatorDefault, CFSTR("public.folder"));
+            return 0;
+        }
+        if ([ext length] > 0) {
+            CFStringRef uti = UTTypeCreatePreferredIdentifierForTag(
+                kUTTagClassFilenameExtension, (__bridge CFStringRef)ext, NULL);
+            if (uti != NULL) {
+                *outValue = uti;
+                return 0;
+            }
+        }
+        *outValue = CFStringCreateCopy(kCFAllocatorDefault, CFSTR("public.data"));
+        return 0;
+    }
+    return kLSApplicationNotFoundErr;
+}
+
+extern "C" OSStatus LSCopyItemInfoForURL(CFURLRef inURL, uint32_t inWhichInfo, void *outItemInfo)
+{
+    (void)inWhichInfo;
+    if (inURL == NULL || outItemInfo == NULL)
+        return -50;
+    NSURL *url = LSSafeNSURLFromCFURL(inURL);
+    NSString *path = [url path];
+    if (path == nil)
+        return -43;
+    struct stat st;
+    if (stat([path UTF8String], &st) != 0)
+        return -43;
+
+    RavynLSItemInfoRecord *rec = (RavynLSItemInfoRecord *)outItemInfo;
+    memset(rec, 0, sizeof(*rec));
+    if (S_ISDIR(st.st_mode)) {
+        rec->flags |= 0x00000002u; /* kLSItemInfoIsContainer */
+        if ([[path pathExtension] caseInsensitiveCompare:@"app"] == NSOrderedSame) {
+            rec->flags |= 0x00000004u; /* kLSItemInfoIsPackage */
+            rec->flags |= 0x00000008u; /* kLSItemInfoIsApplication */
+        }
+    } else {
+        rec->flags |= 0x00000001u; /* kLSItemInfoIsPlainFile */
+    }
+    if ([[path lastPathComponent] hasPrefix:@"."])
+        rec->flags |= 0x00000040u; /* kLSItemInfoIsInvisible */
+    return 0;
+}
+
+extern "C" OSStatus LSOpenFSRef(const void *inRef, void *outLaunchedRef)
+{
+    NSString *path = LSPathFromFSRef(inRef);
+    if (path == nil)
+        return -43;
+    NSURL *url = [NSURL fileURLWithPath:path];
+    CFURLRef launched = NULL;
+    OSStatus rc = LSOpenCFURLRef((__bridge CFURLRef)url, outLaunchedRef ? &launched : NULL);
+    if (rc == 0 && outLaunchedRef != NULL) {
+        if (launched != NULL) {
+            NSURL *lurl = (__bridge NSURL *)launched;
+            LSFillFSRefFromPath([lurl path], outLaunchedRef);
+            CFRelease(launched);
+        } else {
+            LSFillFSRefFromPath(path, outLaunchedRef);
+        }
+    }
+    return rc;
 }
