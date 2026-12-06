@@ -4,8 +4,7 @@
         "HOME": "/var/tmp/ff",
         "MOZ_CRASHREPORTER_DISABLE": "1",
         "MOZ_DISABLE_CONTENT_SANDBOX": "1",
-        "MOZ_FORCE_DISABLE_E10S": "1",
-        "MOZ_LOG": "nsHostResolver:5,nsSocketTransport:5,nsHttp:5"
+        "MOZ_FORCE_DISABLE_E10S": "1"
     },
     "KeepAlive": false,
     "Label": "com.ravynos.firefoxtest.interactive",
