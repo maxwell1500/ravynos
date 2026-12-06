@@ -152,26 +152,28 @@ BOOL CTFontGetGlyphsForCharacters(CTFontRef self,const unichar *characters,CGGly
          stackbuf[i] = CFStringGetCharacterAtIndex((CFStringRef)slots[i], 0);
       ucs = stackbuf;
    }
+   BOOL allMapped = YES;
    if (glyphs != NULL && count > 0) {
       size_t zi;
       for (zi = 0; zi < count; zi++)
          glyphs[zi] = CGNullGlyph;
-      [self getGlyphs:glyphs forCharacters:ucs length:count];
-      {
-         CGFontRef sfg = NULL;
-         for (zi = 0; zi < count; zi++) {
-            if (glyphs[zi] != CGNullGlyph)
-               continue;
-            if (sfg == NULL)
-               sfg = ravyn_fb_cg_get();
-            if (sfg != NULL)
-               CGFontGetGlyphsForUnicodeString(sfg, (const uint16_t *)(ucs + zi),
-                  glyphs + zi, 1);
+      if (ravyn_is_ours(self)) {
+         [self getGlyphs:glyphs forCharacters:ucs length:count];
+      } else {
+         CGFontRef sfg = ravyn_fb_cg_get();
+         if (sfg != NULL) {
+            CGFontGetGlyphsForUnicodeString(sfg, (const uint16_t *)ucs,
+               glyphs, count);
+         }
+      }
+      for (zi = 0; zi < count; zi++) {
+         if (glyphs[zi] == CGNullGlyph) {
+            allMapped = NO;
+            break;
          }
       }
    }
-   // FIXME: change getGlyphs: to return a BOOL
-   return YES;
+   return allMapped;
 }
 
 CGGlyph CTFontGetGlyphForCharacter(CTFontRef self, unichar character) {
