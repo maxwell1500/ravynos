@@ -62,11 +62,11 @@ THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR IMPLI
    [super dealloc];
 }
 
-+(NSEvent *)mouseEventWithType:(NSEventType)type location:(NSPoint)location modifierFlags:(unsigned)modifierFlags window:(NSWindow *)window clickCount:(int)clickCount deltaX:(float)deltaX deltaY:(float)deltaY{
++(NSEvent *)mouseEventWithType:(NSEventType)type location:(NSPoint)location modifierFlags:(unsigned)modifierFlags window:(NSWindow *)window clickCount:(int)clickCount deltaX:(CGFloat)deltaX deltaY:(CGFloat)deltaY{
    return [[[NSEvent_mouse alloc] initWithType:type location:location modifierFlags:modifierFlags window:window clickCount:clickCount deltaX:deltaX deltaY:deltaY] autorelease];
 }
 
-+(NSEvent *)mouseEventWithType:(NSEventType)type location:(NSPoint)location modifierFlags:(unsigned)modifierFlags window:(NSWindow *)window deltaY:(float)deltaY {
++(NSEvent *)mouseEventWithType:(NSEventType)type location:(NSPoint)location modifierFlags:(unsigned)modifierFlags window:(NSWindow *)window deltaY:(CGFloat)deltaY {
    return [[[NSEvent_mouse alloc] initWithType:type location:location modifierFlags:modifierFlags window:window deltaY:deltaY] autorelease];
 }
 
@@ -115,20 +115,63 @@ THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR IMPLI
     return _windowNumber;
 }
 
--(int)clickCount {
+-(NSInteger)clickCount {
    return 0;
 }
 
--(float)deltaX {
+-(NSInteger)buttonNumber {
+   switch (_type) {
+    case NSRightMouseDown:
+    case NSRightMouseUp:
+    case NSRightMouseDragged:
+     return 1;
+    case NSOtherMouseDown:
+    case NSOtherMouseUp:
+    case NSOtherMouseDragged:
+     return 2;
+    default:
+     return 0;
+   }
+}
+
+-(CGFloat)deltaX {
+   return 0.0;
+}
+
+-(CGFloat)deltaY {
+   return 0.0;
+}
+
+-(CGFloat)deltaZ {
+   return 0.0;
+}
+
+-(BOOL)hasPreciseScrollingDeltas {
+   return NO;
+}
+
+-(CGFloat)scrollingDeltaX {
+   return [self deltaX];
+}
+
+-(CGFloat)scrollingDeltaY {
+   return [self deltaY];
+}
+
+-(NSUInteger)phase {
    return 0;
 }
 
--(float)deltaY {
+-(NSUInteger)momentumPhase {
    return 0;
 }
 
--(float)deltaZ {
-   return 0;
+-(BOOL)isDirectionInvertedFromDevice {
+   return NO;
+}
+
+-(void *)CGEvent {
+   return NULL;
 }
 
 -(NSString *)characters {
