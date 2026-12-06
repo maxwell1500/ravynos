@@ -7,14 +7,15 @@
 #ifndef _INTELE1000_H
 #define _INTELE1000_H
 
+#include <IOKit/IOLocks.h>
 #include <IOKit/IOService.h>
 #include <IOKit/IOBufferMemoryDescriptor.h>
 #include <IOKit/IOTimerEventSource.h>
 #include <IOKit/pci/IOPCIDevice.h>
 #include "IONetworkFamily/IONetworkFamily.h"
 
-#define E1000_TX_RING_SIZE  32
-#define E1000_RX_RING_SIZE  128
+#define E1000_TX_RING_SIZE  128
+#define E1000_RX_RING_SIZE  256
 #define E1000_TX_BUFSIZE    2048
 #define E1000_RX_BUFSIZE    2048
 
@@ -58,13 +59,15 @@ private:
     UInt32 readReg(UInt32 reg);
     void  writeReg(UInt32 reg, UInt32 value);
     bool  readMAC(UInt8 mac[6]);
-    void  receivePackets();
+    void  receivePackets(bool tryOnly);
 
     IOPCIDevice              *fProvider;
     IOMemoryMap              *fBARMap;
     volatile UInt8           *fBAR;
     IOTimerEventSource       *fTimer;
     IOWorkLoop               *fWorkLoop;
+    IOLock                   *fTxLock;
+    IOLock                   *fRxLock;
 
     IOBufferMemoryDescriptor *fTxRingMem;
     IOBufferMemoryDescriptor *fRxRingMem;

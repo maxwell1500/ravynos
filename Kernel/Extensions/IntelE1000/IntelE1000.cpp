@@ -118,6 +118,11 @@ IntelE1000::start(IOService *provider)
     if (fProvider == NULL) {
         return false;
     }
+    fTxLock = IOLockAlloc();
+    fRxLock = IOLockAlloc();
+    if (fTxLock == NULL || fRxLock == NULL) {
+        return false;
+    }
     if (!initHardware()) {
         return false;
     }
@@ -132,7 +137,7 @@ IntelE1000::start(IOService *provider)
         fTimer = IOTimerEventSource::timerEventSource(this,
             &IntelE1000::timerFiredStatic);
         if (fTimer != NULL && fWorkLoop->addEventSource(fTimer) == kIOReturnSuccess) {
-            fTimer->setTimeoutUS(10000);    /* 100 Hz receive poll */
+            fTimer->setTimeoutUS(2000);     /* 500 Hz receive poll */
         } else {
             if (fTimer != NULL) {
                 fTimer->release();
@@ -178,6 +183,8 @@ IntelE1000::free()
     if (fRxRingMem != NULL) { fRxRingMem->release(); fRxRingMem = NULL; }
     if (fTxBufMem != NULL) { fTxBufMem->release(); fTxBufMem = NULL; }
     if (fRxBufMem != NULL) { fRxBufMem->release(); fRxBufMem = NULL; }
+    if (fTxLock != NULL) { IOLockFree(fTxLock); fTxLock = NULL; }
+    if (fRxLock != NULL) { IOLockFree(fRxLock); fRxLock = NULL; }
     super::free();
 }
 
@@ -385,6 +392,7 @@ IntelE1000::outputPacket(mbuf_t packet, void *param)
         return kIOReturnBadArgument;
     }
 
+    IOLockLock(fTxLock);
     UInt32 tail = fTxTail;
     if ((fTxRing[tail].status & E1000_TXD_STAT_DD) == 0) {
         /* Ring full: one short wait for the hardware, then drop. */
@@ -395,12 +403,14 @@ IntelE1000::outputPacket(mbuf_t packet, void *param)
             IOSleep(1);
         }
         if ((fTxRing[tail].status & E1000_TXD_STAT_DD) == 0) {
+            IOLockUnlock(fTxLock);
             mbuf_freem(packet);
             return kIOReturnNoResources;
         }
     }
 
     if (mbuf_copydata(packet, 0, len, fTxBufs + tail * E1000_TX_BUFSIZE) != 0) {
+        IOLockUnlock(fTxLock);
         mbuf_freem(packet);
         return kIOReturnBadArgument;
     }
@@ -416,18 +426,30 @@ IntelE1000::outputPacket(mbuf_t packet, void *param)
 
     fTxTail = (tail + 1) % E1000_TX_RING_SIZE;
     writeReg(E1000_TDT, fTxTail);
+    IOLockUnlock(fTxLock);
 
-    /* Opportunistically drain receive while we are here. */
-    receivePackets();
+    /* Opportunistically drain receive without blocking TX. */
+    receivePackets(true);
     return kIOReturnSuccess;
 }
 
 void
-IntelE1000::receivePackets()
+IntelE1000::receivePackets(bool tryOnly)
 {
-    if (fRxRing == NULL) {
+    if (fRxRing == NULL || fRxLock == NULL) {
         return;
     }
+
+    if (tryOnly) {
+        if (!IOLockTryLock(fRxLock)) {
+            return;
+        }
+    } else {
+        IOLockLock(fRxLock);
+    }
+
+    mbuf_t batchHead = NULL;
+    mbuf_t batchTail = NULL;
 
     for (UInt32 budget = 0; budget < E1000_RX_RING_SIZE; budget++) {
         UInt32 head = fRxHead;
@@ -439,13 +461,6 @@ IntelE1000::receivePackets()
         UInt16 len = fRxRing[head].length;
         if ((status & E1000_RXD_STAT_EOP) && len > 0 && len <= E1000_RX_BUFSIZE) {
             mbuf_t m = NULL;
-            /* mbuf_allocpacket() returns a zero-length packet-header mbuf
-             * with the frame bytes chained after it, so the demux read the
-             * link header from an empty head (measured: dhost
-             * 00:00:00:00:00:00, ether_type 0x0000, every unicast frame
-             * marked M_PROMISC and freed).  A header mbuf followed by one
-             * cluster keeps the link header in the head, where
-             * m_pkthdr.pkt_hdr can point. */
             if (mbuf_gethdr(MBUF_WAITOK, MBUF_TYPE_DATA, &m) == 0 && m != NULL) {
                 mbuf_t cluster = NULL;
                 if (len > 0 &&
@@ -455,12 +470,13 @@ IntelE1000::receivePackets()
                 }
                 if (mbuf_copyback(m, 0, len,
                         fRxBufs + head * E1000_RX_BUFSIZE, MBUF_WAITOK) == 0) {
-                    IONetworkInterface *iface = getInterface();
-                    if (iface != NULL) {
-                        iface->inputPacket(m);
+                    mbuf_setnextpkt(m, NULL);
+                    if (batchTail != NULL) {
+                        mbuf_setnextpkt(batchTail, m);
                     } else {
-                        mbuf_freem(m);
+                        batchHead = m;
                     }
+                    batchTail = m;
                 } else {
                     mbuf_freem(m);
                 }
@@ -474,13 +490,14 @@ IntelE1000::receivePackets()
 
     /* Link state bookkeeping once per poll. */
     bool up = (readReg(E1000_STATUS) & E1000_STATUS_LU) != 0;
-    if (up != fLinkUp) {
+    bool linkChanged = (up != fLinkUp);
+    if (linkChanged) {
         fLinkUp = up;
-        /* The IPv4 output module refuses to frame a packet unless the
-         * interface is both UP and RUNNING (ether_inet_pr_module.c), and the
-         * stack never sets RUNNING on its own: link state is the driver's
-         * only evidence for it. */
-        IONetworkInterface *iface = getInterface();
+    }
+    IOLockUnlock(fRxLock);
+
+    IONetworkInterface *iface = getInterface();
+    if (linkChanged) {
         if (iface != NULL && iface->getIfnet() != NULL) {
             if (up) {
                 ifnet_set_flags(iface->getIfnet(), IFF_RUNNING, IFF_RUNNING);
@@ -489,6 +506,17 @@ IntelE1000::receivePackets()
             }
         }
         IOLog("IntelE1000: link %s\n", up ? "up" : "down");
+    }
+
+    while (batchHead != NULL) {
+        mbuf_t next = mbuf_nextpkt(batchHead);
+        mbuf_setnextpkt(batchHead, NULL);
+        if (iface != NULL) {
+            iface->inputPacket(batchHead);
+        } else {
+            mbuf_freem(batchHead);
+        }
+        batchHead = next;
     }
 }
 
@@ -505,8 +533,8 @@ IntelE1000::timerFiredStatic(OSObject *owner, IOTimerEventSource *sender)
 void
 IntelE1000::timerFired()
 {
-    receivePackets();
+    receivePackets(false);
     if (fTimer != NULL) {
-        fTimer->setTimeoutUS(10000);
+        fTimer->setTimeoutUS(2000);
     }
 }
