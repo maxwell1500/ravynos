@@ -42,7 +42,7 @@ ${IOKIT_INC}/.stamp:
 	@ln -sfn "${IOKITUSER}/IOCFPlugIn.h" "${IOKIT_INC}/IOKit/IOCFPlugIn.h"
 	@ln -sfn "${IOKITUSER}/pwr_mgt.subproj/IOPMLib.h" "${IOKIT_INC}/IOKit/pwr_mgt/IOPMLib.h"
 	@ln -sfn "${IOKITUSER}/pwr_mgt.subproj/IOPMKeys.h" "${IOKIT_INC}/IOKit/pwr_mgt/IOPMKeys.h"
-	@ln -sfn "${IOKITUSER}/pwr_mgt.subproj/IOPMLibDefs.h" "${IOKIT_INC}/IOKit/pwr_mgt/IOPMLibDefs.h"
+	@ln -sfn "${XNU_IOKIT_HDRS}/pwr_mgt/IOPMLibDefs.h" "${IOKIT_INC}/IOKit/pwr_mgt/IOPMLibDefs.h"
 	@for h in "${IOKITUSER}"/hid.subproj/*.h; do ln -sfn "$$h" "${IOKIT_INC}/IOKit/hid/$$(basename "$$h")"; done
 	@ln -sfn "${XNU_IOKIT_HDRS}/IOReturn.h" "${IOKIT_INC}/IOKit/IOReturn.h"
 	@ln -sfn "${XNU_IOKIT_HDRS}/IOTypes.h" "${IOKIT_INC}/IOKit/IOTypes.h"

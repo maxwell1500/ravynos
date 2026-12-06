@@ -785,32 +785,75 @@ CFStringRef IOPMAssertionCopyName(IOPMAssertionID assertionID) {
 /* ------------------------------------------------------------------ */
 
 /*
- * XUL binds _IORegisterForSystemPower on its first call and dyld aborts
- * the process when the symbol is absent.  There is no IOPMrootDomain in
- * the kernel yet, so registration fails the way it does on a Mac without
- * a root power domain: no connection, no notification port, no notifier.
- * Gecko treats that as "sleep notifications unavailable" and continues.
+ * System power notification registration.  Provide a real IONotificationPortRef
+ * and tracked root-domain/notifier handles so callers (such as Firefox's power
+ * observer) can register, attach the runloop source, and cleanly deregister
+ * without spurious failure warnings.
  */
 io_connect_t IORegisterForSystemPower(void *refcon,
                                       IONotificationPortRef *thePortRef,
                                       IOServiceInterestCallback callback,
                                       io_object_t *notifier) {
-    static int logged;
+    IORavynObject *rootObj;
+    IORavynObject *notifierObj;
+    io_connect_t rootHandle;
+    io_object_t notifierHandle;
+    IONotificationPortRef port;
+
     (void)refcon;
     (void)callback;
     if (thePortRef != NULL) *thePortRef = NULL;
     if (notifier != NULL) *notifier = IO_OBJECT_NULL;
-    if (!logged) {
-        static const char message[] =
-            "[compat] IOKit: IORegisterForSystemPower: no power domain\n";
-        logged = 1;
-        write(2, message, sizeof(message) - 1);
+
+    port = IONotificationPortCreate(kIOMasterPortDefault);
+    if (port == NULL)
+        return IO_OBJECT_NULL;
+
+    rootObj = (IORavynObject *)calloc(1, sizeof(IORavynObject));
+    notifierObj = (IORavynObject *)calloc(1, sizeof(IORavynObject));
+    if (rootObj == NULL || notifierObj == NULL) {
+        free(rootObj);
+        free(notifierObj);
+        IONotificationPortDestroy(port);
+        return IO_OBJECT_NULL;
     }
-    return IO_OBJECT_NULL;
+
+    rootObj->magic = RAVYN_OBJECT_MAGIC;
+    rootObj->retainCount = 1;
+    strlcpy(rootObj->className, "IOPMrootDomain", sizeof(rootObj->className));
+    strlcpy(rootObj->name, "IOPMrootDomain", sizeof(rootObj->name));
+    rootObj->entryID = g_next_entry_id++;
+    rootHandle = (io_connect_t)handle_register(rootObj);
+    rootObj->id = rootHandle;
+
+    notifierObj->magic = RAVYN_OBJECT_MAGIC;
+    notifierObj->retainCount = 1;
+    strlcpy(notifierObj->className, "IOPMSystemPowerNotifier", sizeof(notifierObj->className));
+    strlcpy(notifierObj->name, "IOPMSystemPowerNotifier", sizeof(notifierObj->name));
+    notifierObj->entryID = g_next_entry_id++;
+    notifierHandle = (io_object_t)handle_register(notifierObj);
+    notifierObj->id = notifierHandle;
+
+    if (rootHandle == IO_OBJECT_NULL || notifierHandle == IO_OBJECT_NULL) {
+        if (rootHandle != IO_OBJECT_NULL) handle_unregister(rootObj);
+        if (notifierHandle != IO_OBJECT_NULL) handle_unregister(notifierObj);
+        free(rootObj);
+        free(notifierObj);
+        IONotificationPortDestroy(port);
+        return IO_OBJECT_NULL;
+    }
+
+    if (thePortRef != NULL) *thePortRef = port;
+    else IONotificationPortDestroy(port);
+    if (notifier != NULL) *notifier = notifierHandle;
+    return rootHandle;
 }
 
 IOReturn IODeregisterForSystemPower(io_object_t *notifier) {
-    if (notifier != NULL) *notifier = IO_OBJECT_NULL;
+    if (notifier != NULL && *notifier != IO_OBJECT_NULL) {
+        IOObjectRelease(*notifier);
+        *notifier = IO_OBJECT_NULL;
+    }
     return kIOReturnSuccess;
 }
 

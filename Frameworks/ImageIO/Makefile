@@ -5,10 +5,11 @@ FRAMEWORK = ImageIO
 FMWK_COMPAT_VERSION = 1.0.0
 FMWK_VERSION = A
 
-SRCS = ImageIO.c
+SRCS = ImageIO.m
 
 CFLAGS = -I${.CURDIR} -I${RAVYN_SDKROOT}/usr/include -I${ROOT_SOURCE_DIR}/Frameworks
-LDFLAGS = -lSystem
+LDFLAGS = -F${RAVYN_SDKROOT}/System/Library/Frameworks \
+          -framework CoreFoundation -framework Foundation -framework Onyx2D -lSystem
 
 # The in-repo SDK is an install product, not a source tree. Copy the bundle
 # into every SDK that is configured; the empty-string guard keeps a manual
