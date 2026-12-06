@@ -126,6 +126,8 @@ static O2Image *wsZoom, *wsZoomUp, *wsZoomDown;
 }
 
 -(NSView *)hitTest:(NSPoint)point {
+    if([[self window] styleMask] == NSBorderlessWindowMask)
+        return [super hitTest:point];
     [self _updateControlRects];
     static BOOL inRect = NO;
 
@@ -296,8 +298,14 @@ static O2Image *wsZoom, *wsZoomUp, *wsZoomDown;
 }
 
 -(void)mouseDown:(NSEvent *)event {
+    NSUInteger styleMask = [[self window] styleMask];
+    if(styleMask == NSBorderlessWindowMask) {
+        if([[self window] isMovableByWindowBackground])
+            [[self window] requestMove:event];
+        return;
+    }
     CGFloat top, left, right, bottom;
-    CGNativeBorderFrameWidthsForStyle([[self window] styleMask], &top, &left, &bottom, &right);
+    CGNativeBorderFrameWidthsForStyle(styleMask, &top, &left, &bottom, &right);
     [self _updateControlRects];
     NSPoint pos = [event locationInWindow];
 

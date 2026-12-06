@@ -17,6 +17,30 @@ THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR IMPLI
 #import <AppKit/NSDisplay.h>
 #import <Foundation/NSDate.h>
 #import <Foundation/NSException.h>
+#import <CoreGraphics/CGEvent.h>
+#import <objc/runtime.h>
+
+@interface _NSCGEventBox : NSObject {
+@public
+   CGEventRef _cgEvent;
+}
+-(id)initWithCGEvent:(CGEventRef)ev;
+@end
+
+@implementation _NSCGEventBox
+-(id)initWithCGEvent:(CGEventRef)ev {
+   if((self = [super init]) != nil)
+      _cgEvent = ev;
+   return self;
+}
+-(void)dealloc {
+   if(_cgEvent != NULL)
+      CFRelease(_cgEvent);
+   [super dealloc];
+}
+@end
+
+static const char _kNSEventCGEventAssocKey = 0;
 
 @implementation NSEvent
 
@@ -171,7 +195,126 @@ THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR IMPLI
 }
 
 -(void *)CGEvent {
-   return NULL;
+   _NSCGEventBox *box = objc_getAssociatedObject(self, &_kNSEventCGEventAssocKey);
+   if(box != nil)
+      return (void *)box->_cgEvent;
+
+   NSPoint loc = [self locationInWindow];
+   NSWindow *win = [self window];
+   if(win != nil) {
+      NSRect f = [win frame];
+      loc.x += f.origin.x;
+      loc.y += f.origin.y;
+   }
+   CGPoint cgLoc = CGPointMake(loc.x, loc.y);
+   CGEventRef ev = NULL;
+
+   switch([self type]) {
+      case NSLeftMouseDown:
+         ev = CGEventCreateMouseEvent(NULL, kCGEventLeftMouseDown, cgLoc, kCGMouseButtonLeft);
+         break;
+      case NSLeftMouseUp:
+         ev = CGEventCreateMouseEvent(NULL, kCGEventLeftMouseUp, cgLoc, kCGMouseButtonLeft);
+         break;
+      case NSRightMouseDown:
+         ev = CGEventCreateMouseEvent(NULL, kCGEventRightMouseDown, cgLoc, kCGMouseButtonRight);
+         break;
+      case NSRightMouseUp:
+         ev = CGEventCreateMouseEvent(NULL, kCGEventRightMouseUp, cgLoc, kCGMouseButtonRight);
+         break;
+      case NSOtherMouseDown:
+         ev = CGEventCreateMouseEvent(NULL, kCGEventOtherMouseDown, cgLoc, (CGMouseButton)[self buttonNumber]);
+         break;
+      case NSOtherMouseUp:
+         ev = CGEventCreateMouseEvent(NULL, kCGEventOtherMouseUp, cgLoc, (CGMouseButton)[self buttonNumber]);
+         break;
+      case NSMouseMoved:
+         ev = CGEventCreateMouseEvent(NULL, kCGEventMouseMoved, cgLoc, kCGMouseButtonLeft);
+         break;
+      case NSLeftMouseDragged:
+         ev = CGEventCreateMouseEvent(NULL, kCGEventLeftMouseDragged, cgLoc, kCGMouseButtonLeft);
+         break;
+      case NSRightMouseDragged:
+         ev = CGEventCreateMouseEvent(NULL, kCGEventRightMouseDragged, cgLoc, kCGMouseButtonRight);
+         break;
+      case NSOtherMouseDragged:
+         ev = CGEventCreateMouseEvent(NULL, kCGEventOtherMouseDragged, cgLoc, (CGMouseButton)[self buttonNumber]);
+         break;
+      case NSScrollWheel:
+         ev = CGEventCreateScrollWheelEvent(NULL, kCGScrollEventUnitLine, 2,
+                                            (int32_t)[self deltaY], (int32_t)[self deltaX]);
+         if(ev != NULL) {
+            CGEventSetLocation(ev, cgLoc);
+            CGEventSetDoubleValueField(ev, kCGScrollWheelEventFixedPtDeltaAxis1, (double)[self deltaY]);
+            CGEventSetDoubleValueField(ev, kCGScrollWheelEventFixedPtDeltaAxis2, (double)[self deltaX]);
+            CGEventSetIntegerValueField(ev, kCGScrollWheelEventPointDeltaAxis1, (int64_t)[self scrollingDeltaY]);
+            CGEventSetIntegerValueField(ev, kCGScrollWheelEventPointDeltaAxis2, (int64_t)[self scrollingDeltaX]);
+            CGEventSetIntegerValueField(ev, kCGScrollWheelEventScrollPhase, (int64_t)[self phase]);
+            CGEventSetIntegerValueField(ev, kCGScrollWheelEventMomentumPhase, (int64_t)[self momentumPhase]);
+         }
+         break;
+      case NSKeyDown:
+      case NSKeyUp: {
+         ev = CGEventCreateKeyboardEvent(NULL, (CGKeyCode)[self keyCode], ([self type] == NSKeyDown));
+         if(ev != NULL) {
+            CGEventSetLocation(ev, cgLoc);
+            NSString *chars = [self characters];
+            NSUInteger len = [chars length];
+            if(len > 0) {
+               if(len > 32)
+                  len = 32;
+               UniChar buf[32];
+               [chars getCharacters:buf range:NSMakeRange(0, len)];
+               CGEventKeyboardSetUnicodeString(ev, (UniCharCount)len, buf);
+            }
+         }
+         break;
+      }
+      case NSFlagsChanged:
+         ev = CGEventCreate(NULL);
+         if(ev != NULL) {
+            CGEventSetType(ev, kCGEventFlagsChanged);
+            CGEventSetLocation(ev, cgLoc);
+         }
+         break;
+      default:
+         ev = CGEventCreate(NULL);
+         if(ev != NULL)
+            CGEventSetLocation(ev, cgLoc);
+         break;
+   }
+
+   if(ev == NULL)
+      return NULL;
+
+   CGEventSetFlags(ev, (CGEventFlags)[self modifierFlags]);
+   if([self timestamp] > 0.0)
+      CGEventSetTimestamp(ev, (CGEventTimestamp)([self timestamp] * 1e9));
+
+   switch([self type]) {
+      case NSLeftMouseDown:
+      case NSLeftMouseUp:
+      case NSRightMouseDown:
+      case NSRightMouseUp:
+      case NSOtherMouseDown:
+      case NSOtherMouseUp:
+         CGEventSetIntegerValueField(ev, kCGMouseEventClickState, (int64_t)[self clickCount]);
+         break;
+      case NSMouseMoved:
+      case NSLeftMouseDragged:
+      case NSRightMouseDragged:
+      case NSOtherMouseDragged:
+         CGEventSetIntegerValueField(ev, kCGMouseEventDeltaX, (int64_t)[self deltaX]);
+         CGEventSetIntegerValueField(ev, kCGMouseEventDeltaY, (int64_t)[self deltaY]);
+         break;
+      default:
+         break;
+   }
+
+   box = [[_NSCGEventBox alloc] initWithCGEvent:ev];
+   objc_setAssociatedObject(self, &_kNSEventCGEventAssocKey, box, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+   [box release];
+   return (void *)ev;
 }
 
 -(NSString *)characters {

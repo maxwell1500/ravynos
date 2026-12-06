@@ -7,9 +7,42 @@ The above copyright notice and this permission notice shall be included in all c
 THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY, FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM, OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE SOFTWARE. */
 #import <Foundation/NSObject.h>
 
-@class NSURLHandle, NSNumber, NSData, NSArray;
+@class NSURLHandle, NSNumber, NSData, NSArray, NSDictionary, NSError;
 
 FOUNDATION_EXPORT NSString *const NSURLFileScheme;
+
+FOUNDATION_EXPORT NSString *const NSURLNameKey;
+FOUNDATION_EXPORT NSString *const NSURLLocalizedNameKey;
+FOUNDATION_EXPORT NSString *const NSURLIsRegularFileKey;
+FOUNDATION_EXPORT NSString *const NSURLIsDirectoryKey;
+FOUNDATION_EXPORT NSString *const NSURLIsSymbolicLinkKey;
+FOUNDATION_EXPORT NSString *const NSURLIsHiddenKey;
+FOUNDATION_EXPORT NSString *const NSURLIsReadableKey;
+FOUNDATION_EXPORT NSString *const NSURLIsWritableKey;
+FOUNDATION_EXPORT NSString *const NSURLIsExecutableKey;
+FOUNDATION_EXPORT NSString *const NSURLIsPackageKey;
+FOUNDATION_EXPORT NSString *const NSURLIsApplicationKey;
+FOUNDATION_EXPORT NSString *const NSURLIsAliasFileKey;
+FOUNDATION_EXPORT NSString *const NSURLFileSizeKey;
+FOUNDATION_EXPORT NSString *const NSURLFileAllocatedSizeKey;
+FOUNDATION_EXPORT NSString *const NSURLTotalFileSizeKey;
+FOUNDATION_EXPORT NSString *const NSURLTotalFileAllocatedSizeKey;
+FOUNDATION_EXPORT NSString *const NSURLContentModificationDateKey;
+FOUNDATION_EXPORT NSString *const NSURLContentAccessDateKey;
+FOUNDATION_EXPORT NSString *const NSURLCreationDateKey;
+FOUNDATION_EXPORT NSString *const NSURLParentDirectoryURLKey;
+FOUNDATION_EXPORT NSString *const NSURLPathKey;
+FOUNDATION_EXPORT NSString *const NSURLFileResourceTypeKey;
+FOUNDATION_EXPORT NSString *const NSURLQuarantinePropertiesKey;
+
+FOUNDATION_EXPORT NSString *const NSURLFileResourceTypeNamedPipe;
+FOUNDATION_EXPORT NSString *const NSURLFileResourceTypeCharacterSpecial;
+FOUNDATION_EXPORT NSString *const NSURLFileResourceTypeDirectory;
+FOUNDATION_EXPORT NSString *const NSURLFileResourceTypeBlockSpecial;
+FOUNDATION_EXPORT NSString *const NSURLFileResourceTypeRegular;
+FOUNDATION_EXPORT NSString *const NSURLFileResourceTypeSymbolicLink;
+FOUNDATION_EXPORT NSString *const NSURLFileResourceTypeSocket;
+FOUNDATION_EXPORT NSString *const NSURLFileResourceTypeUnknown;
 
 @interface NSURL : NSObject <NSCopying, NSCoding> {
     NSURL *_baseURL;
@@ -51,6 +84,15 @@ FOUNDATION_EXPORT NSString *const NSURLFileScheme;
 - (NSString *)resourceSpecifier;
 
 - (BOOL)isFileURL;
+- (BOOL)hasDirectoryPath;
+- (const char *)fileSystemRepresentation;
+- (BOOL)getFileSystemRepresentation:(char *)buffer maxLength:(NSUInteger)maxBufferLength;
+
+- (BOOL)checkResourceIsReachableAndReturnError:(NSError **)error;
+- (BOOL)getResourceValue:(out id *)value forKey:(NSString *)key error:(out NSError **)error;
+- (NSDictionary *)resourceValuesForKeys:(NSArray *)keys error:(NSError **)error;
+- (BOOL)setResourceValue:(id)value forKey:(NSString *)key error:(NSError **)error;
+- (BOOL)setResourceValues:(NSDictionary *)keyedValues error:(NSError **)error;
 
 - (NSURL *)standardizedURL;
 - (NSURL *)absoluteURL;

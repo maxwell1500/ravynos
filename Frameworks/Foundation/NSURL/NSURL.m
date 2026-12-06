@@ -11,8 +11,45 @@ THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR IMPLI
 #import <Foundation/NSKeyedUnarchiver.h>
 #import <Foundation/NSKeyedArchiver.h>
 #import <Foundation/NSRaise.h>
+#include <errno.h>
+#include <string.h>
+#include <sys/stat.h>
+#include <unistd.h>
 
 NSString * const NSURLFileScheme=@"file";
+
+NSString * const NSURLNameKey = @"NSURLNameKey";
+NSString * const NSURLLocalizedNameKey = @"NSURLLocalizedNameKey";
+NSString * const NSURLIsRegularFileKey = @"NSURLIsRegularFileKey";
+NSString * const NSURLIsDirectoryKey = @"NSURLIsDirectoryKey";
+NSString * const NSURLIsSymbolicLinkKey = @"NSURLIsSymbolicLinkKey";
+NSString * const NSURLIsHiddenKey = @"NSURLIsHiddenKey";
+NSString * const NSURLIsReadableKey = @"NSURLIsReadableKey";
+NSString * const NSURLIsWritableKey = @"NSURLIsWritableKey";
+NSString * const NSURLIsExecutableKey = @"NSURLIsExecutableKey";
+NSString * const NSURLIsPackageKey = @"NSURLIsPackageKey";
+NSString * const NSURLIsApplicationKey = @"NSURLIsApplicationKey";
+NSString * const NSURLIsAliasFileKey = @"NSURLIsAliasFileKey";
+NSString * const NSURLFileSizeKey = @"NSURLFileSizeKey";
+NSString * const NSURLFileAllocatedSizeKey = @"NSURLFileAllocatedSizeKey";
+NSString * const NSURLTotalFileSizeKey = @"NSURLTotalFileSizeKey";
+NSString * const NSURLTotalFileAllocatedSizeKey = @"NSURLTotalFileAllocatedSizeKey";
+NSString * const NSURLContentModificationDateKey = @"NSURLContentModificationDateKey";
+NSString * const NSURLContentAccessDateKey = @"NSURLContentAccessDateKey";
+NSString * const NSURLCreationDateKey = @"NSURLCreationDateKey";
+NSString * const NSURLParentDirectoryURLKey = @"NSURLParentDirectoryURLKey";
+NSString * const NSURLPathKey = @"NSURLPathKey";
+NSString * const NSURLFileResourceTypeKey = @"NSURLFileResourceTypeKey";
+NSString * const NSURLQuarantinePropertiesKey = @"NSURLQuarantinePropertiesKey";
+
+NSString * const NSURLFileResourceTypeNamedPipe = @"NSURLFileResourceTypeNamedPipe";
+NSString * const NSURLFileResourceTypeCharacterSpecial = @"NSURLFileResourceTypeCharacterSpecial";
+NSString * const NSURLFileResourceTypeDirectory = @"NSURLFileResourceTypeDirectory";
+NSString * const NSURLFileResourceTypeBlockSpecial = @"NSURLFileResourceTypeBlockSpecial";
+NSString * const NSURLFileResourceTypeRegular = @"NSURLFileResourceTypeRegular";
+NSString * const NSURLFileResourceTypeSymbolicLink = @"NSURLFileResourceTypeSymbolicLink";
+NSString * const NSURLFileResourceTypeSocket = @"NSURLFileResourceTypeSocket";
+NSString * const NSURLFileResourceTypeUnknown = @"NSURLFileResourceTypeUnknown";
 
 /* RFC 1808, no IPV6
 
@@ -849,12 +886,212 @@ static NSMutableString *AssembleResourceSpecifier( NSMutableString *result, NSSt
 }
 
 -(BOOL)isFileURL {
-   return [_scheme isEqualToString:NSURLFileScheme];
+   return [[self scheme] isEqualToString:NSURLFileScheme];
+}
+
+-(BOOL)hasDirectoryPath {
+   NSString *abs = [self absoluteString];
+   if([abs hasSuffix:@"/"])
+    return YES;
+   if([self isFileURL]){
+    const char *fs = [self fileSystemRepresentation];
+    struct stat st;
+    if(fs != NULL && stat(fs, &st) == 0 && S_ISDIR(st.st_mode))
+     return YES;
+   }
+   return NO;
+}
+
+-(const char *)fileSystemRepresentation {
+   NSString *p = [self path];
+   if(p == nil)
+    return NULL;
+   return [p fileSystemRepresentation];
+}
+
+-(BOOL)getFileSystemRepresentation:(char *)buffer maxLength:(NSUInteger)maxBufferLength {
+   if(buffer == NULL || maxBufferLength == 0)
+    return NO;
+   const char *fs = [self fileSystemRepresentation];
+   if(fs == NULL)
+    return NO;
+   size_t len = strlen(fs);
+   if(len + 1 > maxBufferLength)
+    return NO;
+   memcpy(buffer, fs, len + 1);
+   return YES;
+}
+
+-(BOOL)checkResourceIsReachableAndReturnError:(NSError **)error {
+   if(error != NULL)
+    *error = nil;
+   if(![self isFileURL])
+    return NO;
+   const char *fs = [self fileSystemRepresentation];
+   struct stat lst;
+   if(fs == NULL || lstat(fs, &lst) != 0){
+    if(error != NULL)
+     *error = [NSError errorWithDomain:NSPOSIXErrorDomain code:errno userInfo:nil];
+    return NO;
+   }
+   return YES;
+}
+
+static BOOL _NSURLHasSuffixCaseInsensitive(const char *s, const char *suf) {
+   size_t slen = strlen(s);
+   size_t suflen = strlen(suf);
+   if(slen < suflen)
+    return NO;
+   return strcasecmp(s + slen - suflen, suf) == 0;
+}
+
+-(BOOL)getResourceValue:(out id *)value forKey:(NSString *)key error:(out NSError **)error {
+   if(value != NULL)
+    *value = nil;
+   if(error != NULL)
+    *error = nil;
+   if(key == nil || ![self isFileURL])
+    return NO;
+
+   if([key isEqualToString:NSURLQuarantinePropertiesKey])
+    return YES;
+
+   NSString *p = [self path];
+   if(p == nil)
+    return NO;
+
+   if([key isEqualToString:NSURLPathKey]){
+    if(value != NULL)
+     *value = p;
+    return YES;
+   }
+   if([key isEqualToString:NSURLParentDirectoryURLKey]){
+    if(value != NULL)
+     *value = [self URLByDeletingLastPathComponent];
+    return YES;
+   }
+
+   NSString *baseStr = [p lastPathComponent];
+   if([key isEqualToString:NSURLNameKey] || [key isEqualToString:NSURLLocalizedNameKey]){
+    if(value != NULL)
+     *value = baseStr;
+    return YES;
+   }
+   if([key isEqualToString:NSURLIsHiddenKey]){
+    BOOL hidden = ([baseStr hasPrefix:@"."] && ![baseStr isEqualToString:@"."] && ![baseStr isEqualToString:@".."]);
+    if(value != NULL)
+     *value = [NSNumber numberWithBool:hidden];
+    return YES;
+   }
+
+   const char *fs = [p fileSystemRepresentation];
+   if(fs == NULL)
+    return NO;
+
+   struct stat lst;
+   if(lstat(fs, &lst) != 0){
+    if(error != NULL)
+     *error = [NSError errorWithDomain:NSPOSIXErrorDomain code:errno userInfo:nil];
+    return NO;
+   }
+   struct stat st;
+   if(stat(fs, &st) != 0)
+    st = lst;
+
+   const char *base = strrchr(fs, '/');
+   base = (base != NULL && base[1] != '\0') ? (base + 1) : fs;
+
+   id result = nil;
+   if([key isEqualToString:NSURLIsDirectoryKey]){
+    result = [NSNumber numberWithBool:S_ISDIR(st.st_mode) ? YES : NO];
+   } else if([key isEqualToString:NSURLIsRegularFileKey]){
+    result = [NSNumber numberWithBool:S_ISREG(st.st_mode) ? YES : NO];
+   } else if([key isEqualToString:NSURLIsSymbolicLinkKey] || [key isEqualToString:NSURLIsAliasFileKey]){
+    result = [NSNumber numberWithBool:S_ISLNK(lst.st_mode) ? YES : NO];
+   } else if([key isEqualToString:NSURLIsReadableKey]){
+    result = [NSNumber numberWithBool:(access(fs, R_OK) == 0) ? YES : NO];
+   } else if([key isEqualToString:NSURLIsWritableKey]){
+    result = [NSNumber numberWithBool:(access(fs, W_OK) == 0) ? YES : NO];
+   } else if([key isEqualToString:NSURLIsExecutableKey]){
+    result = [NSNumber numberWithBool:(access(fs, X_OK) == 0) ? YES : NO];
+   } else if([key isEqualToString:NSURLIsApplicationKey]){
+    BOOL isApp = S_ISDIR(st.st_mode) && _NSURLHasSuffixCaseInsensitive(base, ".app");
+    result = [NSNumber numberWithBool:isApp];
+   } else if([key isEqualToString:NSURLIsPackageKey]){
+    BOOL isPkg = S_ISDIR(st.st_mode) &&
+       (_NSURLHasSuffixCaseInsensitive(base, ".app") ||
+        _NSURLHasSuffixCaseInsensitive(base, ".bundle") ||
+        _NSURLHasSuffixCaseInsensitive(base, ".framework") ||
+        _NSURLHasSuffixCaseInsensitive(base, ".kext") ||
+        _NSURLHasSuffixCaseInsensitive(base, ".pkg"));
+    result = [NSNumber numberWithBool:isPkg];
+   } else if([key isEqualToString:NSURLFileSizeKey] || [key isEqualToString:NSURLTotalFileSizeKey]){
+    result = [NSNumber numberWithLongLong:(long long)st.st_size];
+   } else if([key isEqualToString:NSURLFileAllocatedSizeKey] || [key isEqualToString:NSURLTotalFileAllocatedSizeKey]){
+    result = [NSNumber numberWithLongLong:(long long)st.st_blocks * 512LL];
+   } else if([key isEqualToString:NSURLContentModificationDateKey]){
+    NSTimeInterval t = (NSTimeInterval)st.st_mtimespec.tv_sec + (NSTimeInterval)st.st_mtimespec.tv_nsec * 1e-9;
+    result = [NSDate dateWithTimeIntervalSince1970:t];
+   } else if([key isEqualToString:NSURLContentAccessDateKey]){
+    NSTimeInterval t = (NSTimeInterval)st.st_atimespec.tv_sec + (NSTimeInterval)st.st_atimespec.tv_nsec * 1e-9;
+    result = [NSDate dateWithTimeIntervalSince1970:t];
+   } else if([key isEqualToString:NSURLCreationDateKey]){
+    NSTimeInterval t = (NSTimeInterval)st.st_birthtimespec.tv_sec + (NSTimeInterval)st.st_birthtimespec.tv_nsec * 1e-9;
+    result = [NSDate dateWithTimeIntervalSince1970:t];
+   } else if([key isEqualToString:NSURLFileResourceTypeKey]){
+    if(S_ISDIR(lst.st_mode))
+     result = NSURLFileResourceTypeDirectory;
+    else if(S_ISREG(lst.st_mode))
+     result = NSURLFileResourceTypeRegular;
+    else if(S_ISLNK(lst.st_mode))
+     result = NSURLFileResourceTypeSymbolicLink;
+    else if(S_ISFIFO(lst.st_mode))
+     result = NSURLFileResourceTypeNamedPipe;
+    else if(S_ISSOCK(lst.st_mode))
+     result = NSURLFileResourceTypeSocket;
+    else if(S_ISCHR(lst.st_mode))
+     result = NSURLFileResourceTypeCharacterSpecial;
+    else if(S_ISBLK(lst.st_mode))
+     result = NSURLFileResourceTypeBlockSpecial;
+    else
+     result = NSURLFileResourceTypeUnknown;
+   }
+
+   if(value != NULL)
+    *value = result;
+   return YES;
+}
+
+-(NSDictionary *)resourceValuesForKeys:(NSArray *)keys error:(NSError **)error {
+   if(error != NULL)
+    *error = nil;
+   NSMutableDictionary *dict = [NSMutableDictionary dictionary];
+   for(NSString *key in keys){
+    id val = nil;
+    if(![self getResourceValue:&val forKey:key error:error])
+     return nil;
+    if(val != nil)
+     [dict setObject:val forKey:key];
+   }
+   return dict;
+}
+
+-(BOOL)setResourceValue:(id)value forKey:(NSString *)key error:(NSError **)error {
+   if(error != NULL)
+    *error = nil;
+   return YES;
+}
+
+-(BOOL)setResourceValues:(NSDictionary *)keyedValues error:(NSError **)error {
+   if(error != NULL)
+    *error = nil;
+   return YES;
 }
 
 -(NSURL *)standardizedURL {
-   NSUnimplementedMethod();
-   return nil;
+   if([self isFileURL])
+    return [self URLByStandardizingPath];
+   return [self absoluteURL];
 }
 
 - (NSString *)description;
@@ -945,8 +1182,14 @@ static NSMutableString *AssembleResourceSpecifier( NSMutableString *result, NSSt
 }
 
 - (NSURL *)URLByAppendingPathComponent:(NSString *)pathComponent isDirectory:(BOOL)isDirectory {
-    NSUnimplementedMethod();
-    return nil;
+    if ([self isFileURL]) {
+        NSString *p = [[self path] stringByAppendingPathComponent:pathComponent];
+        return [NSURL fileURLWithPath:p isDirectory:isDirectory];
+    }
+    NSString *url = [[self absoluteString] stringByAppendingPathComponent:pathComponent];
+    if (isDirectory && ![url hasSuffix:@"/"])
+        url = [url stringByAppendingString:@"/"];
+    return [NSURL URLWithString:url];
 }
 
 - (NSURL *)URLByStandardizingPath {
