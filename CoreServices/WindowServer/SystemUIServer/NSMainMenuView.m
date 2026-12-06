@@ -126,7 +126,7 @@ enum {
 }
 
 -(void)sizeToFit {
-    [self setFrameSize:NSMakeSize([self frame].size.width,[[self class] menuHeight])];
+    [self setFrameSize:NSMakeSize([self frame].size.width, MAX([[self class] menuHeight], menuBarHeight))];
 }
 
 -(NSScreen *)_screenForPoint:(NSPoint)point {

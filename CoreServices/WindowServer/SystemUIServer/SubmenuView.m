@@ -135,6 +135,7 @@ static NSRect boundsToTitleAreaRect(NSRect rect){
     float totalHeight = 0;
     NSSize gutterSize = [[self graphicsStyle] menuItemGutterSize];
     NSSize rightArrowSize = [[self graphicsStyle] menuItemBranchArrowSize];
+    NSSize separatorSize = [[self graphicsStyle] menuItemSeparatorSize];
     fprintf(stderr, "[SUI] sv-size begin items=%d\n", (int)[items count]);
 	
     for(int i = 0; i < [items count]; ++i) {
