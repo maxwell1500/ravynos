@@ -11,6 +11,7 @@ THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR IMPLI
 #import <CoreGraphics/CGAffineTransform.h>
 #import <CoreGraphics/CGFont.h>
 #import <CoreGraphics/CGPath.h>
+#import <CoreGraphics/CGContext.h>
 #import <CoreFoundation/CoreFoundation.h>
 
 @class KTFont;
@@ -18,6 +19,10 @@ THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR IMPLI
 typedef KTFont *CTFontRef;
 typedef struct __CTFontDescriptor *CTFontDescriptorRef;
 typedef struct __CTFontCollection *CTFontCollectionRef;
+typedef const struct __CTLine *CTLineRef;
+typedef const struct __CTRun *CTRunRef;
+typedef const struct __CTFrame *CTFrameRef;
+typedef const struct __CTFramesetter *CTFramesetterRef;
 #ifndef RAVYN_CTFONTSYMBOLICTRAITS_DEFINED
 #define RAVYN_CTFONTSYMBOLICTRAITS_DEFINED
 typedef uint32_t CTFontSymbolicTraits;
@@ -101,3 +106,40 @@ CTFontCollectionRef CTFontCollectionCreateWithFontDescriptors(CFArrayRef descrip
 CFArrayRef CTFontCollectionCreateMatchingFontDescriptors(CTFontCollectionRef collection, CFSetRef mandatoryAttributes);
 CFTypeID CTFontCollectionGetTypeID(void);
 CFArrayRef CTFontManagerCopyAvailablePostScriptNames(void);
+CTFontDescriptorRef CTFontManagerCreateFontDescriptorFromData(CFDataRef data);
+CFCharacterSetRef CTFontCopyCharacterSet(CTFontRef font);
+
+CORETEXT_EXPORT CFTypeID CTLineGetTypeID(void);
+CORETEXT_EXPORT CTLineRef CTLineCreateWithAttributedString(CFTypeRef attrString);
+CORETEXT_EXPORT void CTLineDraw(CTLineRef line, CGContextRef context);
+CORETEXT_EXPORT CFArrayRef CTLineGetGlyphRuns(CTLineRef line);
+CORETEXT_EXPORT CGRect CTLineGetImageBounds(CTLineRef line, CGContextRef context);
+CORETEXT_EXPORT CGFloat CTLineGetOffsetForStringIndex(CTLineRef line, CFIndex charIndex, CGFloat *secondaryOffset);
+CORETEXT_EXPORT CFIndex CTLineGetStringIndexForPosition(CTLineRef line, CGPoint position);
+CORETEXT_EXPORT CFRange CTLineGetStringRange(CTLineRef line);
+CORETEXT_EXPORT double CTLineGetTypographicBounds(CTLineRef line, CGFloat *ascent, CGFloat *descent, CGFloat *leading);
+
+CORETEXT_EXPORT CFTypeID CTRunGetTypeID(void);
+CORETEXT_EXPORT CFDictionaryRef CTRunGetAttributes(CTRunRef run);
+CORETEXT_EXPORT CFIndex CTRunGetGlyphCount(CTRunRef run);
+CORETEXT_EXPORT void CTRunGetGlyphs(CTRunRef run, CFRange range, CGGlyph buffer[]);
+CORETEXT_EXPORT const CGGlyph *CTRunGetGlyphsPtr(CTRunRef run);
+CORETEXT_EXPORT void CTRunGetPositions(CTRunRef run, CFRange range, CGPoint buffer[]);
+CORETEXT_EXPORT const CGPoint *CTRunGetPositionsPtr(CTRunRef run);
+CORETEXT_EXPORT void CTRunGetAdvances(CTRunRef run, CFRange range, CGSize buffer[]);
+CORETEXT_EXPORT void CTRunGetStringIndices(CTRunRef run, CFRange range, CFIndex buffer[]);
+CORETEXT_EXPORT const CFIndex *CTRunGetStringIndicesPtr(CTRunRef run);
+CORETEXT_EXPORT CFRange CTRunGetStringRange(CTRunRef run);
+CORETEXT_EXPORT double CTRunGetTypographicBounds(CTRunRef run, CFRange range, CGFloat *ascent, CGFloat *descent, CGFloat *leading);
+
+CORETEXT_EXPORT CFTypeID CTFramesetterGetTypeID(void);
+CORETEXT_EXPORT CTFramesetterRef CTFramesetterCreateWithAttributedString(CFTypeRef string);
+CORETEXT_EXPORT CTFrameRef CTFramesetterCreateFrame(CTFramesetterRef framesetter, CFRange stringRange, CGPathRef path, CFDictionaryRef frameAttributes);
+CORETEXT_EXPORT CGSize CTFramesetterSuggestFrameSizeWithConstraints(CTFramesetterRef framesetter, CFRange stringRange, CFDictionaryRef frameAttributes, CGSize constraints, CFRange *fitRange);
+
+CORETEXT_EXPORT CFTypeID CTFrameGetTypeID(void);
+CORETEXT_EXPORT void CTFrameDraw(CTFrameRef frame, CGContextRef context);
+CORETEXT_EXPORT CFArrayRef CTFrameGetLines(CTFrameRef frame);
+CORETEXT_EXPORT void CTFrameGetLineOrigins(CTFrameRef frame, CFRange range, CGPoint origins[]);
+CORETEXT_EXPORT CGPathRef CTFrameGetPath(CTFrameRef frame);
+CORETEXT_EXPORT CFRange CTFrameGetVisibleStringRange(CTFrameRef frame);

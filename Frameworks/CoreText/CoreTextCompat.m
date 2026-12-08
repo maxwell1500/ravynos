@@ -17,8 +17,12 @@ extern int CFDataGetBytePtrIsOK(void);/*
 #import <Foundation/Foundation.h>
 #import <stdio.h>
 #import <unistd.h>
+#include <math.h>
+#include <pthread.h>
 #include <string.h>
+#import <Onyx2D/O2Color.h>
 #import <Onyx2D/O2Font.h>
+#import <Onyx2D/O2Font_freetype.h>
 #import <CoreText/CTFont.h>
 #import <Foundation/NSCFTypeID.h>
 #import <objc/runtime.h>
@@ -59,6 +63,7 @@ NSString * const kCTFontVariationAxisMaximumValueKey = @"kCTFontVariationAxisMax
 NSString * const kCTFontVariationAxisMinimumValueKey = @"kCTFontVariationAxisMinimumValueKey";
 NSString * const kCTFontWeightTrait = @"kCTFontWeightTrait";
 NSString * const kCTFontWidthTrait = @"kCTFontWidthTrait";
+NSString * const kCTForegroundColorAttributeName = @"CTForegroundColor";
 NSString * const kCTWritingDirectionAttributeName = @"kCTWritingDirectionAttributeName";
 
 /*
@@ -194,6 +199,7 @@ ravyn_dictionary_set_value(const void *key, const void *value, void *context)
 typedef struct {
     CFRuntimeBase base;
     CFDictionaryRef attributes;
+    CGFontRef cgFont;
 } RavynFontDescriptor;
 
 static void
@@ -204,6 +210,10 @@ ravyn_fd_finalize(CFTypeRef cf)
     if (descriptor->attributes != NULL) {
         CFRelease(descriptor->attributes);
         descriptor->attributes = NULL;
+    }
+    if (descriptor->cgFont != NULL) {
+        CGFontRelease(descriptor->cgFont);
+        descriptor->cgFont = NULL;
     }
 }
 
@@ -253,7 +263,7 @@ CTFontDescriptorGetTypeID(void)
 }
 
 static CTFontDescriptorRef
-ravyn_fd_create(CFDictionaryRef attributes)
+ravyn_fd_create_with_font(CFDictionaryRef attributes, CGFontRef cgFont)
 {
     RavynFontDescriptor *descriptor;
 
@@ -267,7 +277,14 @@ ravyn_fd_create(CFDictionaryRef attributes)
         ? CFDictionaryCreateCopy(NULL, attributes)
         : CFDictionaryCreate(NULL, NULL, NULL, 0,
             &kCFTypeDictionaryKeyCallBacks, &kCFTypeDictionaryValueCallBacks);
+    descriptor->cgFont = (cgFont != NULL) ? CGFontRetain(cgFont) : NULL;
     return (CTFontDescriptorRef)descriptor;
+}
+
+static CTFontDescriptorRef
+ravyn_fd_create(CFDictionaryRef attributes)
+{
+    return ravyn_fd_create_with_font(attributes, NULL);
 }
 
 CTFontDescriptorRef
@@ -303,17 +320,19 @@ CTFontDescriptorCreateCopyWithAttributes(CTFontDescriptorRef descriptor,
     CFDictionaryRef attributes)
 {
     CFMutableDictionaryRef merged;
+    CGFontRef cgFont = NULL;
 
     if (descriptor == NULL) {
         return ravyn_fd_create(attributes);
     }
+    cgFont = ((RavynFontDescriptor *)descriptor)->cgFont;
     merged = CFDictionaryCreateMutableCopy(NULL, 0,
         ((RavynFontDescriptor *)descriptor)->attributes);
     if (attributes != NULL) {
         CFDictionaryApplyFunction(attributes, (CFDictionaryApplierFunction)
             ravyn_dictionary_set_value, merged);
     }
-    descriptor = ravyn_fd_create(merged);
+    descriptor = ravyn_fd_create_with_font(merged, cgFont);
     CFRelease(merged);
     return descriptor;
 }
@@ -516,17 +535,10 @@ CTFontCreateWithFontDescriptor(CTFontDescriptorRef descriptor, CGFloat size,
     CFStringRef name;
     CFNumberRef number;
     double descriptorSize;
+    CGFontRef cgFont;
 
+    (void)matrix;
     if (descriptor == NULL) {
-        return NULL;
-    }
-    name = (CFStringRef)CTFontDescriptorCopyAttribute(descriptor,
-        kCTFontNameAttribute);
-    if (name == NULL) {
-        name = (CFStringRef)CTFontDescriptorCopyAttribute(descriptor,
-            kCTFontFamilyNameAttribute);
-    }
-    if (name == NULL) {
         return NULL;
     }
     if (size == 0.0) {
@@ -538,8 +550,23 @@ CTFontCreateWithFontDescriptor(CTFontDescriptorRef descriptor, CGFloat size,
             CFRelease(number);
         }
     }
-    if (size == 0.0) {
+    if (size <= 0.0) {
         size = 12.0;
+    }
+    cgFont = ((RavynFontDescriptor *)descriptor)->cgFont;
+    if (cgFont != NULL) {
+        KTFont *font = [[KTFont alloc] initWithFont:cgFont size:size];
+        if (font != NULL)
+            return (CTFontRef)font;
+    }
+    name = (CFStringRef)CTFontDescriptorCopyAttribute(descriptor,
+        kCTFontNameAttribute);
+    if (name == NULL) {
+        name = (CFStringRef)CTFontDescriptorCopyAttribute(descriptor,
+            kCTFontFamilyNameAttribute);
+    }
+    if (name == NULL) {
+        return NULL;
     }
     {
         CTFontRef font = CTFontCreateWithName(name, size, matrix);
@@ -561,6 +588,11 @@ CTFontCreateCopyWithAttributes(CTFontRef font, CGFloat size,
     }
     if (size == 0.0) {
         size = CTFontGetSize(font);
+    }
+    if (ravyn_is_ours(font)) {
+        CGFontRef cg = [(KTFont *)font graphicsFont];
+        if (cg != NULL)
+            return (CTFontRef)[[KTFont alloc] initWithFont:cg size:size];
     }
     {
         CFStringRef name = CTFontCopyPostScriptName(font);
@@ -661,7 +693,8 @@ CTFontCopyFontDescriptor(CTFontRef font)
     CFDictionarySetValue(attributes, kCTFontSizeAttribute, number);
     CFRelease(number);
 
-    descriptor = ravyn_fd_create(attributes);
+    descriptor = ravyn_fd_create_with_font(attributes,
+        ravyn_is_ours(font) ? [(KTFont *)font graphicsFont] : NULL);
     CFRelease(attributes);
     return descriptor;
 }
@@ -1074,7 +1107,63 @@ CTFontCopyLocalizedName(CTFontRef font, CFStringRef nameKey, CFStringRef *actual
 CFCharacterSetRef
 CTFontCopyCharacterSet(CTFontRef font)
 {
-    (void)font;
+#ifdef FREETYPE_PRESENT
+    if (font != NULL && ravyn_is_ours(font)) {
+        CGFontRef cgFont = [(KTFont *)font graphicsFont];
+        if (cgFont != NULL) {
+            static const char _kCharSetKey = 0;
+            static pthread_mutex_t _csLock = PTHREAD_MUTEX_INITIALIZER;
+            pthread_mutex_lock(&_csLock);
+            CFCharacterSetRef cached = (CFCharacterSetRef)objc_getAssociatedObject(
+                (id)cgFont, &_kCharSetKey);
+            if (cached != NULL) {
+                CFRetain(cached);
+                pthread_mutex_unlock(&_csLock);
+                return cached;
+            }
+            FT_Face face = O2FontFreeTypeFace((O2Font_freetype *)cgFont);
+            if (face != NULL) {
+                CFMutableCharacterSetRef mcs = CFCharacterSetCreateMutable(kCFAllocatorDefault);
+                if (mcs != NULL) {
+                    FT_UInt gindex = 0;
+                    FT_ULong cp = FT_Get_First_Char(face, &gindex);
+                    FT_ULong runStart = 0;
+                    FT_ULong runLen = 0;
+                    while (gindex != 0) {
+                        if (cp <= 0x10FFFF) {
+                            if (runLen == 0) {
+                                runStart = cp;
+                                runLen = 1;
+                            } else if (cp == runStart + runLen) {
+                                runLen++;
+                            } else {
+                                CFCharacterSetAddCharactersInRange(mcs,
+                                    CFRangeMake((CFIndex)runStart, (CFIndex)runLen));
+                                runStart = cp;
+                                runLen = 1;
+                            }
+                        }
+                        cp = FT_Get_Next_Char(face, cp, &gindex);
+                    }
+                    if (runLen > 0) {
+                        CFCharacterSetAddCharactersInRange(mcs,
+                            CFRangeMake((CFIndex)runStart, (CFIndex)runLen));
+                    }
+                    CFCharacterSetRef immutable = CFCharacterSetCreateCopy(kCFAllocatorDefault, mcs);
+                    CFRelease(mcs);
+                    if (immutable != NULL) {
+                        objc_setAssociatedObject((id)cgFont, &_kCharSetKey,
+                            (id)immutable, OBJC_ASSOCIATION_RETAIN);
+                        CFRetain(immutable);
+                        pthread_mutex_unlock(&_csLock);
+                        return immutable;
+                    }
+                }
+            }
+            pthread_mutex_unlock(&_csLock);
+        }
+    }
+#endif
     CFCharacterSetRef cs = CFCharacterSetGetPredefined(kCFCharacterSetAlphaNumeric);
     return cs ? (CFCharacterSetRef)CFRetain(cs) : NULL;
 }
@@ -1204,8 +1293,56 @@ CTFontDrawGlyphs(CTFontRef font, const CGGlyph glyphs[],
 CTFontDescriptorRef
 CTFontManagerCreateFontDescriptorFromData(CFDataRef data)
 {
-    (void)data;
-    return CTFontDescriptorCreateWithNameAndSize(CFSTR("Inter-Regular"), 12.0);
+    if (data == NULL || CFDataGetLength(data) <= 0)
+        return NULL;
+
+    CGDataProviderRef provider = CGDataProviderCreateWithCFData(data);
+    if (provider == NULL)
+        return NULL;
+    CGFontRef cgFont = CGFontCreateWithDataProvider(provider);
+    CGDataProviderRelease(provider);
+    if (cgFont == NULL)
+        return NULL;
+
+    CFStringRef psName = CGFontCopyPostScriptName(cgFont);
+    CFStringRef family = CGFontCopyFamilyName(cgFont);
+    if (psName == NULL && family != NULL)
+        psName = (CFStringRef)CFRetain(family);
+    if (family == NULL && psName != NULL) {
+        NSString *nsPS = (NSString *)psName;
+        NSRange dash = [nsPS rangeOfString:@"-"];
+        NSString *fam = (dash.location == NSNotFound)
+            ? nsPS : [nsPS substringToIndex:dash.location];
+        family = (CFStringRef)[fam retain];
+    }
+
+    CFMutableDictionaryRef attributes = CFDictionaryCreateMutable(NULL, 4,
+        &kCFTypeDictionaryKeyCallBacks, &kCFTypeDictionaryValueCallBacks);
+    if (psName != NULL)
+        CFDictionarySetValue(attributes, kCTFontNameAttribute, psName);
+    if (family != NULL)
+        CFDictionarySetValue(attributes, kCTFontFamilyNameAttribute, family);
+    double size = 12.0;
+    CFNumberRef number = CFNumberCreate(NULL, kCFNumberDoubleType, &size);
+    if (number != NULL) {
+        CFDictionarySetValue(attributes, kCTFontSizeAttribute, number);
+        CFRelease(number);
+    }
+    uint32_t symTraits = ravyn_traits_for_face((NSString *)psName);
+    CFDictionaryRef traitsDict = ravyn_traits_dict_for_traits(symTraits);
+    if (traitsDict != NULL) {
+        CFDictionarySetValue(attributes, kCTFontTraitsAttribute, traitsDict);
+        CFRelease(traitsDict);
+    }
+
+    CTFontDescriptorRef descriptor = ravyn_fd_create_with_font(attributes, cgFont);
+    CFRelease(attributes);
+    if (psName != NULL)
+        CFRelease(psName);
+    if (family != NULL)
+        CFRelease(family);
+    CGFontRelease(cgFont);
+    return descriptor;
 }
 
 CFArrayRef
@@ -1248,198 +1385,1009 @@ CTFontManagerSetAutoActivationSetting(CFStringRef bundleIdentifier, uint32_t set
     (void)setting;
 }
 
-/* CTLine / CTRun / CTFrame / CTFramesetter minimal surface */
-typedef const struct __CTLine *CTLineRef;
-typedef const struct __CTRun *CTRunRef;
-typedef const struct __CTFrame *CTFrameRef;
-typedef const struct __CTFramesetter *CTFramesetterRef;
+/* --------------------------------------------------------------------------
+ * CTLine / CTRun / CTFrame / CTFramesetter
+ * -------------------------------------------------------------------------- */
+
+typedef struct {
+    CFRuntimeBase base;
+    CFDictionaryRef attributes;
+    CTFontRef font;
+    CFRange stringRange;
+    CFIndex glyphCount;
+    CGGlyph *glyphs;
+    CGPoint *positions;
+    CGSize *advances;
+    CFIndex *stringIndices;
+    double width;
+    CGFloat ascent;
+    CGFloat descent;
+    CGFloat leading;
+} RavynCTRun;
+
+typedef struct {
+    CFRuntimeBase base;
+    CFMutableArrayRef runs;
+    CFArrayRef wrappedRuns;
+    CFRange stringRange;
+    double width;
+    CGFloat ascent;
+    CGFloat descent;
+    CGFloat leading;
+} RavynCTLine;
+
+typedef struct {
+    CFRuntimeBase base;
+    NSAttributedString *attrString;
+} RavynCTFramesetter;
+
+typedef struct {
+    CFRuntimeBase base;
+    CGPathRef path;
+    CFMutableArrayRef lines;
+    CFArrayRef wrappedLines;
+    CGPoint *origins;
+    CFRange visibleRange;
+} RavynCTFrame;
+
+static CFTypeID __kCTRunTypeID = _kCFRuntimeNotATypeID;
+static CFTypeID __kCTLineTypeID = _kCFRuntimeNotATypeID;
+static CFTypeID __kCTFramesetterTypeID = _kCFRuntimeNotATypeID;
+static CFTypeID __kCTFrameTypeID = _kCFRuntimeNotATypeID;
+static pthread_once_t __CTRunTypeOnce = PTHREAD_ONCE_INIT;
+static pthread_once_t __CTLineTypeOnce = PTHREAD_ONCE_INIT;
+static pthread_once_t __CTFramesetterTypeOnce = PTHREAD_ONCE_INIT;
+static pthread_once_t __CTFrameTypeOnce = PTHREAD_ONCE_INIT;
+
+static void
+ravyn_ctrun_finalize(CFTypeRef cf)
+{
+    RavynCTRun *run = (RavynCTRun *)cf;
+    if (run->attributes != NULL) {
+        CFRelease(run->attributes);
+        run->attributes = NULL;
+    }
+    if (run->font != NULL) {
+        [(id)run->font release];
+        run->font = NULL;
+    }
+    free(run->glyphs);
+    free(run->positions);
+    free(run->advances);
+    free(run->stringIndices);
+    run->glyphs = NULL;
+    run->positions = NULL;
+    run->advances = NULL;
+    run->stringIndices = NULL;
+}
+
+static CFStringRef
+ravyn_ctrun_copy_desc(CFTypeRef cf)
+{
+    RavynCTRun *run = (RavynCTRun *)cf;
+    return CFStringCreateWithFormat(NULL, NULL,
+        CFSTR("<CTRun %p glyphs=%ld range=(%ld,%ld)>"),
+        cf, (long)run->glyphCount, (long)run->stringRange.location, (long)run->stringRange.length);
+}
+
+static const CFRuntimeClass __CTRunClass = {
+    0,
+    "CTRun",
+    NULL,
+    NULL,
+    ravyn_ctrun_finalize,
+    NULL,
+    NULL,
+    NULL,
+    ravyn_ctrun_copy_desc
+};
+
+static void __CTRunRegisterType(void) {
+    __kCTRunTypeID = _CFRuntimeRegisterClass(&__CTRunClass);
+}
+
+CFTypeID CTRunGetTypeID(void) {
+    pthread_once(&__CTRunTypeOnce, __CTRunRegisterType);
+    return __kCTRunTypeID;
+}
+
+static void
+ravyn_ctline_finalize(CFTypeRef cf)
+{
+    RavynCTLine *line = (RavynCTLine *)cf;
+    if (line->wrappedRuns != NULL) {
+        CFRelease(line->wrappedRuns);
+        line->wrappedRuns = NULL;
+    }
+    if (line->runs != NULL) {
+        CFRelease(line->runs);
+        line->runs = NULL;
+    }
+}
+
+static CFStringRef
+ravyn_ctline_copy_desc(CFTypeRef cf)
+{
+    RavynCTLine *line = (RavynCTLine *)cf;
+    return CFStringCreateWithFormat(NULL, NULL,
+        CFSTR("<CTLine %p width=%.2f range=(%ld,%ld)>"),
+        cf, line->width, (long)line->stringRange.location, (long)line->stringRange.length);
+}
+
+static const CFRuntimeClass __CTLineClass = {
+    0,
+    "CTLine",
+    NULL,
+    NULL,
+    ravyn_ctline_finalize,
+    NULL,
+    NULL,
+    NULL,
+    ravyn_ctline_copy_desc
+};
+
+static void __CTLineRegisterType(void) {
+    __kCTLineTypeID = _CFRuntimeRegisterClass(&__CTLineClass);
+}
+
+CFTypeID CTLineGetTypeID(void) {
+    pthread_once(&__CTLineTypeOnce, __CTLineRegisterType);
+    return __kCTLineTypeID;
+}
+
+static void
+ravyn_ctframesetter_finalize(CFTypeRef cf)
+{
+    RavynCTFramesetter *fs = (RavynCTFramesetter *)cf;
+    [fs->attrString release];
+    fs->attrString = nil;
+}
+
+static CFStringRef
+ravyn_ctframesetter_copy_desc(CFTypeRef cf)
+{
+    return CFStringCreateWithFormat(NULL, NULL, CFSTR("<CTFramesetter %p>"), cf);
+}
+
+static const CFRuntimeClass __CTFramesetterClass = {
+    0,
+    "CTFramesetter",
+    NULL,
+    NULL,
+    ravyn_ctframesetter_finalize,
+    NULL,
+    NULL,
+    NULL,
+    ravyn_ctframesetter_copy_desc
+};
+
+static void __CTFramesetterRegisterType(void) {
+    __kCTFramesetterTypeID = _CFRuntimeRegisterClass(&__CTFramesetterClass);
+}
+
+CFTypeID CTFramesetterGetTypeID(void) {
+    pthread_once(&__CTFramesetterTypeOnce, __CTFramesetterRegisterType);
+    return __kCTFramesetterTypeID;
+}
+
+static void
+ravyn_ctframe_finalize(CFTypeRef cf)
+{
+    RavynCTFrame *frame = (RavynCTFrame *)cf;
+    if (frame->wrappedLines != NULL) {
+        CFRelease(frame->wrappedLines);
+        frame->wrappedLines = NULL;
+    }
+    if (frame->lines != NULL) {
+        CFRelease(frame->lines);
+        frame->lines = NULL;
+    }
+    if (frame->path != NULL) {
+        CGPathRelease(frame->path);
+        frame->path = NULL;
+    }
+    free(frame->origins);
+    frame->origins = NULL;
+}
+
+static CFStringRef
+ravyn_ctframe_copy_desc(CFTypeRef cf)
+{
+    RavynCTFrame *frame = (RavynCTFrame *)cf;
+    CFIndex n = (frame->lines != NULL) ? CFArrayGetCount(frame->lines) : 0;
+    return CFStringCreateWithFormat(NULL, NULL, CFSTR("<CTFrame %p lines=%ld>"), cf, (long)n);
+}
+
+static const CFRuntimeClass __CTFrameClass = {
+    0,
+    "CTFrame",
+    NULL,
+    NULL,
+    ravyn_ctframe_finalize,
+    NULL,
+    NULL,
+    NULL,
+    ravyn_ctframe_copy_desc
+};
+
+static void __CTFrameRegisterType(void) {
+    __kCTFrameTypeID = _CFRuntimeRegisterClass(&__CTFrameClass);
+}
+
+CFTypeID CTFrameGetTypeID(void) {
+    pthread_once(&__CTFrameTypeOnce, __CTFrameRegisterType);
+    return __kCTFrameTypeID;
+}
+
+static CTFontRef
+ravyn_ct_font_from_attrs(NSDictionary *attrs)
+{
+    id fontObj = nil;
+    if (attrs != nil) {
+        fontObj = [attrs objectForKey:(id)kCTFontAttributeName];
+        if (fontObj == nil)
+            fontObj = [attrs objectForKey:@"NSFont"];
+    }
+    if (ravyn_is_ours(fontObj))
+        return (CTFontRef)[fontObj retain];
+    return CTFontCreateWithName(CFSTR("Inter-Regular"), 12.0, NULL);
+}
+
+static CGFloat
+ravyn_ct_font_ascent(CTFontRef font)
+{
+    CGFloat a = (font != NULL) ? CTFontGetAscent(font) : 10.0;
+    return (a > 0.0) ? a : 10.0;
+}
+
+static CGFloat
+ravyn_ct_font_descent(CTFontRef font)
+{
+    CGFloat d = (font != NULL) ? fabs(CTFontGetDescent(font)) : 2.0;
+    return d;
+}
+
+static CGFloat
+ravyn_ct_font_leading(CTFontRef font)
+{
+    CGFloat l = (font != NULL) ? CTFontGetLeading(font) : 0.0;
+    return (l > 0.0) ? l : 0.0;
+}
+
+static CFRange
+ravyn_ct_normalize_range(CFIndex totalLen, CFRange range)
+{
+    if (totalLen <= 0)
+        return CFRangeMake(0, 0);
+    CFIndex loc = range.location;
+    if (loc == kCFNotFound || loc < 0)
+        loc = 0;
+    if (loc > totalLen)
+        loc = totalLen;
+    CFIndex len = range.length;
+    if (len <= 0 || loc + len > totalLen)
+        len = totalLen - loc;
+    return CFRangeMake(loc, len);
+}
+
+static CTLineRef
+ravyn_ct_line_create_for_range(NSAttributedString *attrStr, NSRange subrange)
+{
+    CFIndex extra = (CFIndex)(sizeof(RavynCTLine) - sizeof(CFRuntimeBase));
+    RavynCTLine *line = (RavynCTLine *)_CFRuntimeCreateInstance(NULL, CTLineGetTypeID(), extra, NULL);
+    if (line == NULL)
+        return NULL;
+    memset(&line->runs, 0, (size_t)extra);
+
+    line->runs = CFArrayCreateMutable(NULL, 0, &kCFTypeArrayCallBacks);
+    line->stringRange = CFRangeMake((CFIndex)subrange.location, (CFIndex)subrange.length);
+    line->ascent = 0.0;
+    line->descent = 0.0;
+    line->leading = 0.0;
+    line->width = 0.0;
+
+    if (attrStr == nil || subrange.length == 0 || NSMaxRange(subrange) > [attrStr length]) {
+        CTFontRef defFont = CTFontCreateWithName(CFSTR("Inter-Regular"), 12.0, NULL);
+        line->ascent = ravyn_ct_font_ascent(defFont);
+        line->descent = ravyn_ct_font_descent(defFont);
+        line->leading = ravyn_ct_font_leading(defFont);
+        if (defFont != NULL)
+            [(id)defFont release];
+        line->wrappedRuns = ravyn_wrap_array(line->runs);
+        return (CTLineRef)line;
+    }
+
+    NSString *plain = [attrStr string];
+    double penX = 0.0;
+    NSUInteger cursor = subrange.location;
+    NSUInteger limit = NSMaxRange(subrange);
+
+    while (cursor < limit) {
+        NSRange effRange = NSMakeRange(0, 0);
+        NSDictionary *attrs = [attrStr attributesAtIndex:cursor effectiveRange:&effRange];
+        NSUInteger segEnd = NSMaxRange(effRange);
+        if (segEnd > limit)
+            segEnd = limit;
+        if (segEnd <= cursor)
+            segEnd = cursor + 1;
+        NSUInteger segLen = segEnd - cursor;
+
+        CTFontRef font = ravyn_ct_font_from_attrs(attrs);
+        CGFloat runAsc = ravyn_ct_font_ascent(font);
+        CGFloat runDesc = ravyn_ct_font_descent(font);
+        CGFloat runLead = ravyn_ct_font_leading(font);
+        if (runAsc > line->ascent) line->ascent = runAsc;
+        if (runDesc > line->descent) line->descent = runDesc;
+        if (runLead > line->leading) line->leading = runLead;
+
+        unichar *chars = (unichar *)malloc(segLen * sizeof(unichar));
+        CGGlyph *glyphs = (CGGlyph *)calloc(segLen, sizeof(CGGlyph));
+        CGSize *advances = (CGSize *)calloc(segLen, sizeof(CGSize));
+        CGPoint *positions = (CGPoint *)calloc(segLen, sizeof(CGPoint));
+        CFIndex *indices = (CFIndex *)calloc(segLen, sizeof(CFIndex));
+
+        if (chars == NULL || glyphs == NULL || advances == NULL ||
+            positions == NULL || indices == NULL) {
+            free(chars);
+            free(glyphs);
+            free(advances);
+            free(positions);
+            free(indices);
+            if (font != NULL)
+                [(id)font release];
+            break;
+        }
+
+        [plain getCharacters:chars range:NSMakeRange(cursor, segLen)];
+        if (ravyn_is_ours(font)) {
+            [(KTFont *)font getGlyphs:glyphs forCharacters:chars length:(unsigned)segLen];
+            CTFontGetAdvancesForGlyphs(font, 0, glyphs, advances, (size_t)segLen);
+        }
+
+        double runWidth = 0.0;
+        for (NSUInteger i = 0; i < segLen; i++) {
+            unichar ch = chars[i];
+            if (ch == '\n' || ch == '\r') {
+                glyphs[i] = 0;
+                advances[i] = CGSizeZero;
+            } else if (ch == '\t' && glyphs[i] == 0 && ravyn_is_ours(font)) {
+                unichar sp = ' ';
+                CGGlyph spGlyph = 0;
+                CGSize spAdv = CGSizeZero;
+                [(KTFont *)font getGlyphs:&spGlyph forCharacters:&sp length:1];
+                CTFontGetAdvancesForGlyphs(font, 0, &spGlyph, &spAdv, 1);
+                advances[i].width = spAdv.width * 4.0;
+                advances[i].height = 0.0;
+            }
+            positions[i] = CGPointMake(penX, 0.0);
+            indices[i] = (CFIndex)(cursor + i);
+            penX += advances[i].width;
+            runWidth += advances[i].width;
+        }
+        free(chars);
+
+        CFIndex runExtra = (CFIndex)(sizeof(RavynCTRun) - sizeof(CFRuntimeBase));
+        RavynCTRun *run = (RavynCTRun *)_CFRuntimeCreateInstance(NULL, CTRunGetTypeID(), runExtra, NULL);
+        if (run != NULL) {
+            memset(&run->attributes, 0, (size_t)runExtra);
+            NSMutableDictionary *runAttrs = attrs
+                ? [[attrs mutableCopy] autorelease]
+                : [NSMutableDictionary dictionary];
+            if (font != NULL && [runAttrs objectForKey:(id)kCTFontAttributeName] == nil)
+                [runAttrs setObject:(id)font forKey:(id)kCTFontAttributeName];
+            run->attributes = (CFDictionaryRef)[[NSDictionary dictionaryWithDictionary:runAttrs] retain];
+            run->font = font; /* transfers retain */
+            run->stringRange = CFRangeMake((CFIndex)cursor, (CFIndex)segLen);
+            run->glyphCount = (CFIndex)segLen;
+            run->glyphs = glyphs;
+            run->positions = positions;
+            run->advances = advances;
+            run->stringIndices = indices;
+            run->width = runWidth;
+            run->ascent = runAsc;
+            run->descent = runDesc;
+            run->leading = runLead;
+            CFArrayAppendValue(line->runs, run);
+            CFRelease(run);
+        } else {
+            free(glyphs);
+            free(positions);
+            free(advances);
+            free(indices);
+            if (font != NULL)
+                [(id)font release];
+        }
+
+        cursor = segEnd;
+    }
+
+    line->width = penX;
+    line->wrappedRuns = ravyn_wrap_array(line->runs);
+    return (CTLineRef)line;
+}
 
 CTLineRef
 CTLineCreateWithAttributedString(CFTypeRef attrString)
 {
-    (void)attrString;
-    return NULL;
+    if (attrString == NULL)
+        return NULL;
+    NSAttributedString *nas = nil;
+    if ([(id)attrString isKindOfClass:[NSAttributedString class]]) {
+        nas = (NSAttributedString *)attrString;
+    } else if ([(id)attrString isKindOfClass:[NSString class]]) {
+        nas = [[[NSAttributedString alloc] initWithString:(NSString *)attrString] autorelease];
+    } else {
+        return NULL;
+    }
+    return ravyn_ct_line_create_for_range(nas, NSMakeRange(0, [nas length]));
 }
 
 void
 CTLineDraw(CTLineRef line, CGContextRef context)
 {
-    (void)line;
-    (void)context;
+    if (line == NULL || context == NULL)
+        return;
+    RavynCTLine *l = (RavynCTLine *)line;
+    if (l->runs == NULL)
+        return;
+    CFIndex runCount = CFArrayGetCount(l->runs);
+    CGPoint startPos = CGContextGetTextPosition(context);
+    for (CFIndex i = 0; i < runCount; i++) {
+        RavynCTRun *run = (RavynCTRun *)CFArrayGetValueAtIndex(l->runs, i);
+        if (run == NULL || run->glyphCount <= 0 || run->font == NULL)
+            continue;
+        BOOL savedColor = NO;
+        if (run->attributes != NULL) {
+            const void *colorVal = CFDictionaryGetValue(run->attributes, kCTForegroundColorAttributeName);
+            if (colorVal != NULL && [(id)colorVal isKindOfClass:[O2Color class]]) {
+                CGContextSaveGState(context);
+                CGContextSetFillColorWithColor(context, (CGColorRef)colorVal);
+                savedColor = YES;
+            }
+        }
+        CTFontDrawGlyphs(run->font, run->glyphs, run->positions, (size_t)run->glyphCount, context);
+        if (savedColor)
+            CGContextRestoreGState(context);
+    }
+    CGContextSetTextPosition(context, startPos.x + l->width, startPos.y);
 }
 
 CFArrayRef
 CTLineGetGlyphRuns(CTLineRef line)
 {
-    (void)line;
-    return ravyn_wrap_nsarray([NSArray array]);
+    if (line == NULL) {
+        static CFArrayRef emptyRuns = NULL;
+        if (emptyRuns == NULL)
+            emptyRuns = ravyn_wrap_nsarray([NSArray array]);
+        return emptyRuns;
+    }
+    RavynCTLine *l = (RavynCTLine *)line;
+    return l->wrappedRuns;
 }
 
 CGRect
 CTLineGetImageBounds(CTLineRef line, CGContextRef context)
 {
-    (void)line;
     (void)context;
-    return CGRectZero;
+    if (line == NULL)
+        return CGRectZero;
+    RavynCTLine *l = (RavynCTLine *)line;
+    return CGRectMake(0.0, -l->descent, l->width, l->ascent + l->descent);
 }
 
 CGFloat
 CTLineGetOffsetForStringIndex(CTLineRef line, CFIndex charIndex, CGFloat *secondaryOffset)
 {
-    (void)line;
-    (void)charIndex;
     if (secondaryOffset != NULL)
         *secondaryOffset = 0.0;
-    return 0.0;
+    if (line == NULL)
+        return 0.0;
+    RavynCTLine *l = (RavynCTLine *)line;
+    if (charIndex <= l->stringRange.location) {
+        if (secondaryOffset != NULL)
+            *secondaryOffset = 0.0;
+        return 0.0;
+    }
+    if (charIndex >= l->stringRange.location + l->stringRange.length) {
+        if (secondaryOffset != NULL)
+            *secondaryOffset = l->width;
+        return l->width;
+    }
+    CFIndex runCount = CFArrayGetCount(l->runs);
+    for (CFIndex r = 0; r < runCount; r++) {
+        RavynCTRun *run = (RavynCTRun *)CFArrayGetValueAtIndex(l->runs, r);
+        CFIndex endIdx = run->stringRange.location + run->stringRange.length;
+        if (charIndex < endIdx && run->glyphCount > 0) {
+            CFIndex local = charIndex - run->stringRange.location;
+            if (local < 0) local = 0;
+            if (local >= run->glyphCount) local = run->glyphCount - 1;
+            CGFloat x = run->positions[local].x;
+            if (secondaryOffset != NULL)
+                *secondaryOffset = x;
+            return x;
+        }
+    }
+    if (secondaryOffset != NULL)
+        *secondaryOffset = l->width;
+    return l->width;
 }
 
 CFIndex
 CTLineGetStringIndexForPosition(CTLineRef line, CGPoint position)
 {
-    (void)line;
-    (void)position;
-    return 0;
+    if (line == NULL)
+        return 0;
+    RavynCTLine *l = (RavynCTLine *)line;
+    if (position.x <= 0.0 || l->runs == NULL || CFArrayGetCount(l->runs) == 0)
+        return l->stringRange.location;
+    if (position.x >= l->width)
+        return l->stringRange.location + l->stringRange.length;
+
+    CFIndex runCount = CFArrayGetCount(l->runs);
+    for (CFIndex r = 0; r < runCount; r++) {
+        RavynCTRun *run = (RavynCTRun *)CFArrayGetValueAtIndex(l->runs, r);
+        for (CFIndex i = 0; i < run->glyphCount; i++) {
+            CGFloat left = run->positions[i].x;
+            CGFloat mid = left + run->advances[i].width * 0.5;
+            CGFloat right = left + run->advances[i].width;
+            if (position.x < mid)
+                return run->stringIndices[i];
+            if (position.x <= right)
+                return run->stringIndices[i] + 1;
+        }
+    }
+    return l->stringRange.location + l->stringRange.length;
 }
 
 CFRange
 CTLineGetStringRange(CTLineRef line)
 {
-    (void)line;
-    return CFRangeMake(0, 0);
+    if (line == NULL)
+        return CFRangeMake(0, 0);
+    return ((RavynCTLine *)line)->stringRange;
 }
 
 double
 CTLineGetTypographicBounds(CTLineRef line, CGFloat *ascent, CGFloat *descent, CGFloat *leading)
 {
-    (void)line;
-    if (ascent) *ascent = 10.0;
-    if (descent) *descent = 2.0;
-    if (leading) *leading = 0.0;
-    return 0.0;
+    if (line == NULL) {
+        if (ascent) *ascent = 10.0;
+        if (descent) *descent = 2.0;
+        if (leading) *leading = 0.0;
+        return 0.0;
+    }
+    RavynCTLine *l = (RavynCTLine *)line;
+    if (ascent) *ascent = l->ascent;
+    if (descent) *descent = l->descent;
+    if (leading) *leading = l->leading;
+    return l->width;
 }
 
 CFDictionaryRef
 CTRunGetAttributes(CTRunRef run)
 {
-    (void)run;
-    return NULL;
+    if (run == NULL)
+        return NULL;
+    return ((RavynCTRun *)run)->attributes;
 }
 
 CFIndex
 CTRunGetGlyphCount(CTRunRef run)
 {
-    (void)run;
-    return 0;
+    if (run == NULL)
+        return 0;
+    return ((RavynCTRun *)run)->glyphCount;
+}
+
+static CFRange
+ravyn_ctrun_clip_range(const RavynCTRun *run, CFRange range)
+{
+    if (run == NULL || run->glyphCount <= 0)
+        return CFRangeMake(0, 0);
+    CFIndex loc = (range.location < 0) ? 0 : range.location;
+    if (loc >= run->glyphCount)
+        return CFRangeMake(run->glyphCount, 0);
+    CFIndex len = (range.length <= 0) ? (run->glyphCount - loc) : range.length;
+    if (loc + len > run->glyphCount)
+        len = run->glyphCount - loc;
+    return CFRangeMake(loc, len);
 }
 
 void
 CTRunGetGlyphs(CTRunRef run, CFRange range, CGGlyph buffer[])
 {
-    (void)run;
-    if (buffer != NULL && range.length > 0)
-        memset(buffer, 0, (size_t)range.length * sizeof(CGGlyph));
+    if (buffer == NULL)
+        return;
+    RavynCTRun *r = (RavynCTRun *)run;
+    CFRange clipped = ravyn_ctrun_clip_range(r, range);
+    if (clipped.length > 0 && r->glyphs != NULL)
+        memcpy(buffer, r->glyphs + clipped.location, (size_t)clipped.length * sizeof(CGGlyph));
 }
 
 const CGGlyph *
 CTRunGetGlyphsPtr(CTRunRef run)
 {
-    (void)run;
-    return NULL;
+    if (run == NULL)
+        return NULL;
+    return ((RavynCTRun *)run)->glyphs;
 }
 
 void
 CTRunGetPositions(CTRunRef run, CFRange range, CGPoint buffer[])
 {
-    (void)run;
-    if (buffer != NULL && range.length > 0)
-        memset(buffer, 0, (size_t)range.length * sizeof(CGPoint));
+    if (buffer == NULL)
+        return;
+    RavynCTRun *r = (RavynCTRun *)run;
+    CFRange clipped = ravyn_ctrun_clip_range(r, range);
+    if (clipped.length > 0 && r->positions != NULL)
+        memcpy(buffer, r->positions + clipped.location, (size_t)clipped.length * sizeof(CGPoint));
 }
 
 const CGPoint *
 CTRunGetPositionsPtr(CTRunRef run)
 {
-    (void)run;
-    return NULL;
+    if (run == NULL)
+        return NULL;
+    return ((RavynCTRun *)run)->positions;
+}
+
+void
+CTRunGetAdvances(CTRunRef run, CFRange range, CGSize buffer[])
+{
+    if (buffer == NULL)
+        return;
+    RavynCTRun *r = (RavynCTRun *)run;
+    CFRange clipped = ravyn_ctrun_clip_range(r, range);
+    if (clipped.length > 0 && r->advances != NULL)
+        memcpy(buffer, r->advances + clipped.location, (size_t)clipped.length * sizeof(CGSize));
 }
 
 void
 CTRunGetStringIndices(CTRunRef run, CFRange range, CFIndex buffer[])
 {
-    (void)run;
-    if (buffer != NULL && range.length > 0)
-        memset(buffer, 0, (size_t)range.length * sizeof(CFIndex));
+    if (buffer == NULL)
+        return;
+    RavynCTRun *r = (RavynCTRun *)run;
+    CFRange clipped = ravyn_ctrun_clip_range(r, range);
+    if (clipped.length > 0 && r->stringIndices != NULL)
+        memcpy(buffer, r->stringIndices + clipped.location, (size_t)clipped.length * sizeof(CFIndex));
 }
 
 const CFIndex *
 CTRunGetStringIndicesPtr(CTRunRef run)
 {
-    (void)run;
-    return NULL;
+    if (run == NULL)
+        return NULL;
+    return ((RavynCTRun *)run)->stringIndices;
 }
 
 CFRange
 CTRunGetStringRange(CTRunRef run)
 {
-    (void)run;
-    return CFRangeMake(0, 0);
+    if (run == NULL)
+        return CFRangeMake(0, 0);
+    return ((RavynCTRun *)run)->stringRange;
 }
 
 double
 CTRunGetTypographicBounds(CTRunRef run, CFRange range, CGFloat *ascent, CGFloat *descent, CGFloat *leading)
 {
-    (void)run;
-    (void)range;
-    if (ascent) *ascent = 10.0;
-    if (descent) *descent = 2.0;
-    if (leading) *leading = 0.0;
-    return 0.0;
+    if (run == NULL) {
+        if (ascent) *ascent = 10.0;
+        if (descent) *descent = 2.0;
+        if (leading) *leading = 0.0;
+        return 0.0;
+    }
+    RavynCTRun *r = (RavynCTRun *)run;
+    if (ascent) *ascent = r->ascent;
+    if (descent) *descent = r->descent;
+    if (leading) *leading = r->leading;
+    CFRange clipped = ravyn_ctrun_clip_range(r, range);
+    if (clipped.location == 0 && clipped.length == r->glyphCount)
+        return r->width;
+    double w = 0.0;
+    for (CFIndex i = 0; i < clipped.length; i++)
+        w += r->advances[clipped.location + i].width;
+    return w;
+}
+
+static NSUInteger
+ravyn_ct_find_line_break(NSAttributedString *attrStr, NSUInteger start, NSUInteger limit,
+    double maxWidth, BOOL *hitNewline)
+{
+    *hitNewline = NO;
+    if (start >= limit)
+        return start;
+
+    NSString *plain = [attrStr string];
+    double penX = 0.0;
+    NSUInteger cursor = start;
+    NSUInteger lastBreakOpp = NSNotFound;
+
+    while (cursor < limit) {
+        NSRange eff = NSMakeRange(0, 0);
+        NSDictionary *attrs = [attrStr attributesAtIndex:cursor effectiveRange:&eff];
+        NSUInteger segEnd = NSMaxRange(eff);
+        if (segEnd > limit) segEnd = limit;
+        if (segEnd <= cursor) segEnd = cursor + 1;
+
+        NSUInteger segLen = segEnd - cursor;
+        unichar *chars = (unichar *)malloc(segLen * sizeof(unichar));
+        CGGlyph *glyphs = (CGGlyph *)calloc(segLen, sizeof(CGGlyph));
+        CGSize *advances = (CGSize *)calloc(segLen, sizeof(CGSize));
+        CTFontRef font = ravyn_ct_font_from_attrs(attrs);
+        if (chars != NULL && glyphs != NULL && advances != NULL && ravyn_is_ours(font)) {
+            [plain getCharacters:chars range:NSMakeRange(cursor, segLen)];
+            [(KTFont *)font getGlyphs:glyphs forCharacters:chars length:(unsigned)segLen];
+            CTFontGetAdvancesForGlyphs(font, 0, glyphs, advances, (size_t)segLen);
+        } else if (chars != NULL) {
+            [plain getCharacters:chars range:NSMakeRange(cursor, segLen)];
+        }
+        if (font != NULL)
+            [(id)font release];
+
+        NSUInteger chosenEnd = NSNotFound;
+        for (NSUInteger i = 0; i < segLen; i++) {
+            unichar ch = chars ? chars[i] : 0;
+            if (ch == '\r') {
+                NSUInteger nlEnd = cursor + i + 1;
+                if (nlEnd < limit && [plain characterAtIndex:nlEnd] == '\n')
+                    nlEnd++;
+                *hitNewline = YES;
+                chosenEnd = nlEnd;
+                break;
+            }
+            if (ch == '\n' || ch == 0x2028 || ch == 0x2029) {
+                *hitNewline = YES;
+                chosenEnd = cursor + i + 1;
+                break;
+            }
+            double adv = advances ? advances[i].width : 0.0;
+            BOOL isSpace = (ch == ' ' || ch == '\t');
+            if (maxWidth > 0.0 && maxWidth < 1.0e8 && !isSpace && (penX + adv) > maxWidth) {
+                if (lastBreakOpp != NSNotFound && lastBreakOpp > start) {
+                    chosenEnd = lastBreakOpp;
+                } else {
+                    chosenEnd = (cursor + i > start) ? (cursor + i) : (start + 1);
+                }
+                break;
+            }
+            penX += adv;
+            if (isSpace)
+                lastBreakOpp = cursor + i + 1;
+        }
+
+        free(chars);
+        free(glyphs);
+        free(advances);
+
+        if (chosenEnd != NSNotFound)
+            return chosenEnd;
+        cursor = segEnd;
+    }
+
+    return limit;
+}
+
+static CFMutableArrayRef
+ravyn_ct_layout_lines(NSAttributedString *attrStr, CFRange stringRange,
+    CGSize constraints, BOOL checkHeight, CGSize *outUsedSize, CFRange *outFitRange)
+{
+    CFMutableArrayRef lines = CFArrayCreateMutable(NULL, 0, &kCFTypeArrayCallBacks);
+    CFIndex totalLen = (attrStr != nil) ? (CFIndex)[attrStr length] : 0;
+    CFRange norm = ravyn_ct_normalize_range(totalLen, stringRange);
+
+    if (outUsedSize != NULL) *outUsedSize = CGSizeZero;
+    if (outFitRange != NULL) *outFitRange = CFRangeMake(norm.location, 0);
+
+    if (attrStr == nil || norm.length == 0)
+        return lines;
+
+    double maxWidth = (constraints.width > 0.0) ? constraints.width : 1.0e9;
+    double maxHeight = (constraints.height > 0.0) ? constraints.height : 1.0e9;
+    NSUInteger cursor = (NSUInteger)norm.location;
+    NSUInteger limit = (NSUInteger)(norm.location + norm.length);
+
+    double totalWidth = 0.0;
+    double totalHeight = 0.0;
+    double prevDescent = 0.0;
+
+    while (cursor < limit) {
+        BOOL hitNewline = NO;
+        NSUInteger next = ravyn_ct_find_line_break(attrStr, cursor, limit, maxWidth, &hitNewline);
+        if (next <= cursor)
+            next = cursor + 1;
+
+        CTLineRef line = ravyn_ct_line_create_for_range(attrStr, NSMakeRange(cursor, next - cursor));
+        if (line == NULL)
+            break;
+
+        CGFloat asc = 0.0, desc = 0.0, lead = 0.0;
+        double lw = CTLineGetTypographicBounds(line, &asc, &desc, &lead);
+        double stepHeight = asc + desc + ((CFArrayGetCount(lines) > 0) ? (prevDescent + lead) : 0.0);
+        double candidateHeight = (CFArrayGetCount(lines) == 0)
+            ? (asc + desc)
+            : (totalHeight + lead + asc + desc);
+
+        if (checkHeight && CFArrayGetCount(lines) > 0 && candidateHeight > maxHeight) {
+            CFRelease(line);
+            break;
+        }
+        (void)stepHeight;
+
+        CFArrayAppendValue(lines, line);
+        CFRelease(line);
+        if (lw > totalWidth)
+            totalWidth = lw;
+        totalHeight = candidateHeight;
+        prevDescent = desc;
+        cursor = next;
+    }
+
+    if (outUsedSize != NULL) {
+        outUsedSize->width = ceil(totalWidth);
+        outUsedSize->height = ceil(totalHeight);
+    }
+    if (outFitRange != NULL) {
+        *outFitRange = CFRangeMake(norm.location, (CFIndex)cursor - norm.location);
+    }
+    return lines;
 }
 
 CTFramesetterRef
 CTFramesetterCreateWithAttributedString(CFTypeRef string)
 {
-    (void)string;
-    return NULL;
+    if (string == NULL)
+        return NULL;
+    NSAttributedString *nas = nil;
+    if ([(id)string isKindOfClass:[NSAttributedString class]]) {
+        nas = [[(NSAttributedString *)string copy] autorelease];
+    } else if ([(id)string isKindOfClass:[NSString class]]) {
+        nas = [[[NSAttributedString alloc] initWithString:(NSString *)string] autorelease];
+    } else {
+        return NULL;
+    }
+    CFIndex extra = (CFIndex)(sizeof(RavynCTFramesetter) - sizeof(CFRuntimeBase));
+    RavynCTFramesetter *fs = (RavynCTFramesetter *)_CFRuntimeCreateInstance(
+        NULL, CTFramesetterGetTypeID(), extra, NULL);
+    if (fs == NULL)
+        return NULL;
+    fs->attrString = [nas retain];
+    return (CTFramesetterRef)fs;
 }
 
 CTFrameRef
-CTFramesetterCreateFrame(CTFramesetterRef framesetter, CFRange stringRange, CGPathRef path, CFDictionaryRef frameAttributes)
+CTFramesetterCreateFrame(CTFramesetterRef framesetter, CFRange stringRange,
+    CGPathRef path, CFDictionaryRef frameAttributes)
 {
-    (void)framesetter;
-    (void)stringRange;
-    (void)path;
     (void)frameAttributes;
-    return NULL;
+    if (framesetter == NULL || path == NULL)
+        return NULL;
+    RavynCTFramesetter *fs = (RavynCTFramesetter *)framesetter;
+    CGRect box = CGPathGetBoundingBox(path);
+    if (CGRectIsEmpty(box) || box.size.width <= 0.0 || box.size.height <= 0.0)
+        box = CGRectMake(box.origin.x, box.origin.y, 1.0e9, 1.0e9);
+
+    CFRange fitRange = CFRangeMake(0, 0);
+    CGSize usedSize = CGSizeZero;
+    CFMutableArrayRef lines = ravyn_ct_layout_lines(
+        fs->attrString, stringRange, box.size, YES, &usedSize, &fitRange);
+    (void)usedSize;
+
+    CFIndex extra = (CFIndex)(sizeof(RavynCTFrame) - sizeof(CFRuntimeBase));
+    RavynCTFrame *frame = (RavynCTFrame *)_CFRuntimeCreateInstance(
+        NULL, CTFrameGetTypeID(), extra, NULL);
+    if (frame == NULL) {
+        CFRelease(lines);
+        return NULL;
+    }
+    memset(&frame->path, 0, (size_t)extra);
+    frame->path = CGPathCreateCopy(path);
+    frame->lines = lines;
+    frame->wrappedLines = ravyn_wrap_array(lines);
+    frame->visibleRange = fitRange;
+
+    CFIndex lineCount = CFArrayGetCount(lines);
+    if (lineCount > 0) {
+        frame->origins = (CGPoint *)calloc((size_t)lineCount, sizeof(CGPoint));
+        double y = CGRectGetMaxY(box);
+        double prevDesc = 0.0;
+        for (CFIndex i = 0; i < lineCount; i++) {
+            CTLineRef l = (CTLineRef)CFArrayGetValueAtIndex(lines, i);
+            CGFloat asc = 0.0, desc = 0.0, lead = 0.0;
+            CTLineGetTypographicBounds(l, &asc, &desc, &lead);
+            if (i == 0)
+                y -= asc;
+            else
+                y -= (prevDesc + lead + asc);
+            frame->origins[i] = CGPointMake(box.origin.x, y);
+            prevDesc = desc;
+        }
+    }
+    return (CTFrameRef)frame;
 }
 
 CGSize
-CTFramesetterSuggestFrameSizeWithConstraints(CTFramesetterRef framesetter, CFRange stringRange, CFDictionaryRef frameAttributes, CGSize constraints, CFRange *fitRange)
+CTFramesetterSuggestFrameSizeWithConstraints(CTFramesetterRef framesetter, CFRange stringRange,
+    CFDictionaryRef frameAttributes, CGSize constraints, CFRange *fitRange)
 {
-    (void)framesetter;
     (void)frameAttributes;
-    (void)constraints;
     if (fitRange != NULL)
-        *fitRange = stringRange;
-    return CGSizeZero;
+        *fitRange = CFRangeMake(0, 0);
+    if (framesetter == NULL)
+        return CGSizeZero;
+    RavynCTFramesetter *fs = (RavynCTFramesetter *)framesetter;
+    CGSize usedSize = CGSizeZero;
+    CFRange usedRange = CFRangeMake(0, 0);
+    CFMutableArrayRef lines = ravyn_ct_layout_lines(
+        fs->attrString, stringRange, constraints, (constraints.height > 0.0), &usedSize, &usedRange);
+    if (lines != NULL)
+        CFRelease(lines);
+    if (fitRange != NULL)
+        *fitRange = usedRange;
+    return usedSize;
 }
 
 void
 CTFrameDraw(CTFrameRef frame, CGContextRef context)
 {
-    (void)frame;
-    (void)context;
+    if (frame == NULL || context == NULL)
+        return;
+    RavynCTFrame *f = (RavynCTFrame *)frame;
+    if (f->lines == NULL || f->origins == NULL)
+        return;
+    CFIndex n = CFArrayGetCount(f->lines);
+    CGContextSaveGState(context);
+    for (CFIndex i = 0; i < n; i++) {
+        CTLineRef line = (CTLineRef)CFArrayGetValueAtIndex(f->lines, i);
+        CGContextSetTextPosition(context, f->origins[i].x, f->origins[i].y);
+        CTLineDraw(line, context);
+    }
+    CGContextRestoreGState(context);
 }
 
 CFArrayRef
 CTFrameGetLines(CTFrameRef frame)
 {
-    (void)frame;
-    return ravyn_wrap_nsarray([NSArray array]);
+    if (frame == NULL) {
+        static CFArrayRef emptyLines = NULL;
+        if (emptyLines == NULL)
+            emptyLines = ravyn_wrap_nsarray([NSArray array]);
+        return emptyLines;
+    }
+    return ((RavynCTFrame *)frame)->wrappedLines;
+}
+
+void
+CTFrameGetLineOrigins(CTFrameRef frame, CFRange range, CGPoint origins[])
+{
+    if (frame == NULL || origins == NULL)
+        return;
+    RavynCTFrame *f = (RavynCTFrame *)frame;
+    CFIndex total = (f->lines != NULL) ? CFArrayGetCount(f->lines) : 0;
+    if (total <= 0 || f->origins == NULL)
+        return;
+    CFIndex loc = (range.location < 0) ? 0 : range.location;
+    if (loc >= total)
+        return;
+    CFIndex len = (range.length <= 0) ? (total - loc) : range.length;
+    if (loc + len > total)
+        len = total - loc;
+    memcpy(origins, f->origins + loc, (size_t)len * sizeof(CGPoint));
 }
 
 CGPathRef
 CTFrameGetPath(CTFrameRef frame)
 {
-    (void)frame;
-    return NULL;
+    if (frame == NULL)
+        return NULL;
+    return ((RavynCTFrame *)frame)->path;
+}
+
+CFRange
+CTFrameGetVisibleStringRange(CTFrameRef frame)
+{
+    if (frame == NULL)
+        return CFRangeMake(0, 0);
+    return ((RavynCTFrame *)frame)->visibleRange;
 }
