@@ -53,25 +53,41 @@ CFTypeID O2ImageDestinationGetTypeID(void) {
 }
 
 CFArrayRef O2ImageDestinationCopyTypeIdentifiers(void) {
-   O2UnimplementedFunction();
-   return NULL;
+   NSMutableArray *types = [NSMutableArray arrayWithObjects:
+      @"public.png",
+      @"public.tiff",
+#ifdef LIBJPEG_PRESENT
+      @"public.jpeg",
+#endif
+      nil];
+   return (CFArrayRef)[types copy];
 }
 
 
 O2ImageDestinationRef O2ImageDestinationCreateWithData(CFMutableDataRef data,CFStringRef type,size_t imageCount,CFDictionaryRef options) {
+   if(data==NULL)
+    return NULL;
    O2DataConsumerRef consumer=O2DataConsumerCreateWithCFData(data);
+   if(consumer==NULL)
+    return NULL;
    O2ImageDestinationRef self=O2ImageDestinationCreateWithDataConsumer(consumer,type,imageCount,options);
    O2DataConsumerRelease(consumer);
    return self;
 }
 
 O2ImageDestinationRef O2ImageDestinationCreateWithDataConsumer(O2DataConsumerRef dataConsumer,CFStringRef type,size_t imageCount,CFDictionaryRef options) {
+   if(dataConsumer==NULL || type==NULL)
+    return NULL;
+   O2ImageFileType fileType=fileTypeForUTI(type);
+   if(fileType==O2ImageFileUnknown)
+    return NULL;
+
    O2ImageDestinationRef self=NSAllocateObject([O2ImageDestination class],0,NULL);
 
     if (self) {
         
        self->_consumer=O2DataConsumerRetain(dataConsumer);
-       self->_type=fileTypeForUTI(type);
+       self->_type=fileType;
        self->_imageCount=imageCount;
        self->_options=(options==NULL)?NULL:CFRetain(options);
        
@@ -82,7 +98,8 @@ O2ImageDestinationRef O2ImageDestinationCreateWithDataConsumer(O2DataConsumerRef
          
         case O2ImageFileTIFF:
          self->_encoder=O2TIFFEncoderCreate(self->_consumer);
-         O2TIFFEncoderBegin(self->_encoder);
+         if(self->_encoder!=NULL)
+          O2TIFFEncoderBegin(self->_encoder);
          break;
 
         case O2ImageFileBMP:
@@ -104,31 +121,53 @@ O2ImageDestinationRef O2ImageDestinationCreateWithDataConsumer(O2DataConsumerRef
         case O2ImageFileJPEG2000:
          break;
        }
+       if(self->_encoder==NULL) {
+        if(self->_options!=NULL)
+         CFRelease(self->_options);
+        O2DataConsumerRelease(self->_consumer);
+        [self dealloc];
+        return NULL;
+       }
     }
     
    return self;
 }
 
 O2ImageDestinationRef O2ImageDestinationCreateWithURL(CFURLRef url,CFStringRef type,size_t imageCount,CFDictionaryRef options) {
+   if(url==NULL)
+    return NULL;
    O2DataConsumerRef consumer=O2DataConsumerCreateWithURL(url);
+   if(consumer==NULL)
+    return NULL;
    O2ImageDestinationRef self=O2ImageDestinationCreateWithDataConsumer(consumer,type,imageCount,options);
    O2DataConsumerRelease(consumer);
    return self;
 }
 
 void O2ImageDestinationSetProperties(O2ImageDestinationRef self,CFDictionaryRef properties) {
+   if(self==NULL)
+    return;
+   if(properties!=NULL)
+    CFRetain(properties);
+   if(self->_options!=NULL)
+    CFRelease(self->_options);
+   self->_options=properties;
 }
 
 void O2ImageDestinationAddImage(O2ImageDestinationRef self,O2ImageRef image,CFDictionaryRef properties) {
-   self->_imageCount--;
+   if(self==NULL || image==NULL || self->_encoder==NULL)
+    return;
+   if(self->_imageCount>0)
+    self->_imageCount--;
    
+   CFDictionaryRef props=(properties!=NULL)?properties:self->_options;
    switch(self->_type){
    
     case O2ImageFileUnknown:
      break;
      
     case O2ImageFileTIFF:
-     O2TIFFEncoderWriteImage(self->_encoder,image,properties,(self->_imageCount==0)?YES:NO);
+     O2TIFFEncoderWriteImage(self->_encoder,image,props,(self->_imageCount==0)?YES:NO);
      break;
 
     case O2ImageFileBMP:
@@ -139,12 +178,12 @@ void O2ImageDestinationAddImage(O2ImageDestinationRef self,O2ImageRef image,CFDi
 
     case O2ImageFileJPEG:
 #ifdef LIBJPEG_PRESENT
-	 O2JPGEncoderWriteImage(self->_encoder,image,properties);
+     O2JPGEncoderWriteImage(self->_encoder,image,props);
 #endif
      break;
 
     case O2ImageFilePNG:
-     O2PNGEncoderWriteImage(self->_encoder,image,properties);
+     O2PNGEncoderWriteImage(self->_encoder,image,props);
      break;
 
     case O2ImageFileJPEG2000:
@@ -154,16 +193,22 @@ void O2ImageDestinationAddImage(O2ImageDestinationRef self,O2ImageRef image,CFDi
 }
 
 void O2ImageDestinationAddImageFromSource(O2ImageDestinationRef self,O2ImageSourceRef imageSource,size_t index,CFDictionaryRef properties) {
+   if(self==NULL || imageSource==NULL)
+    return;
    O2ImageRef image=O2ImageSourceCreateImageAtIndex(imageSource,index,NULL);
-   O2ImageDestinationAddImage(self,image,properties);
-   O2ImageRelease(image);
+   if(image!=NULL) {
+    O2ImageDestinationAddImage(self,image,properties);
+    O2ImageRelease(image);
+   }
 }
 
 bool O2ImageDestinationFinalize(O2ImageDestinationRef self) {
+   if(self==NULL || self->_encoder==NULL)
+    return FALSE;
    switch(self->_type){
    
     case O2ImageFileUnknown:
-     break;
+     return FALSE;
      
     case O2ImageFileTIFF:
      O2TIFFEncoderEnd(self->_encoder);
@@ -179,8 +224,8 @@ bool O2ImageDestinationFinalize(O2ImageDestinationRef self) {
 
     case O2ImageFileJPEG:
 #ifdef LIBJPEG_PRESENT
-	 O2JPGEncoderDealloc(self->_encoder);
-	 self->_encoder=NULL;
+     O2JPGEncoderDealloc(self->_encoder);
+     self->_encoder=NULL;
 #endif
      break;
 

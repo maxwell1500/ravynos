@@ -38,6 +38,8 @@ enum {
 
 - (NSURL *)URL;
 - (NSString *)filename;
+- (NSURL *)directoryURL;
+- (void)setDirectoryURL:(NSURL *)url;
 
 - (int)runModalForDirectory:(NSString *)directory file:(NSString *)file;
 - (int)runModal;
@@ -64,6 +66,14 @@ enum {
 - (BOOL)showsHiddenFiles;
 - (void)setNameFieldStringValue:(NSString *)value;
 - (NSString *)nameFieldStringValue;
+- (void)setNameFieldLabel:(NSString *)label;
+- (NSString *)nameFieldLabel;
+- (void)setShowsTagField:(BOOL)flag;
+- (BOOL)showsTagField;
+- (void)setExtensionHidden:(BOOL)flag;
+- (BOOL)isExtensionHidden;
+- (void)setCanSelectHiddenExtension:(BOOL)flag;
+- (BOOL)canSelectHiddenExtension;
 
 /* Internal: runs the file browser for this panel. */
 - (int)_runRavynModalForDirectory:(NSString *)directory file:(NSString *)file types:(NSArray *)types;
@@ -88,4 +98,7 @@ enum {
                  modalDelegate:(id)modalDelegate
                 didEndSelector:(SEL)didEndSelector
                    contextInfo:(void *)contextInfo;
+
+- (void)beginWithCompletionHandler:(void (^)(NSInteger result))handler;
+- (void)beginSheetModalForWindow:(NSWindow *)window completionHandler:(void (^)(NSInteger result))handler;
 @end

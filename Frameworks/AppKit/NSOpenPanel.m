@@ -59,7 +59,10 @@ THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR IMPLI
 
 -(int)runModalForDirectory:(NSString *)directory file:(NSString *)file types:(NSArray *)types {
    [self _setFilename:file];
-   [self setDirectory:directory];
+   if(directory!=nil)
+    [self setDirectory:directory];
+   else
+    directory=[self directory];
    return [[NSDisplay currentDisplay] openPanel:self runModalForDirectory:directory file:file types:types];
 }
 
@@ -158,6 +161,8 @@ THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR IMPLI
       [_filenames release];
       _filenames=[paths copy];
    }
+   if([paths count] > 0)
+      [super _panelDidChoosePaths:paths];
 }
 
 @end

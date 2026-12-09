@@ -32,6 +32,7 @@ THE SOFTWARE. */
 #import <AppKit/NSWindow.h>
 #import <Foundation/NSDateFormatter.h>
 #import <Foundation/NSFileManager.h>
+#import <objc/runtime.h>
 
 #include <sys/param.h>
 #include <sys/mount.h>
@@ -244,7 +245,10 @@ THE SOFTWARE. */
     /* Bottom row */
     {
         NSTextField *label = [[NSTextField alloc] initWithFrame:NSMakeRect(176, 14, 70, 22)];
-        [label setStringValue:_isOpenPanel ? @"File Name:" : @"Save As:"];
+        NSString *customLabel = [_panel nameFieldLabel];
+        [label setStringValue:(customLabel != nil && [customLabel length] > 0)
+            ? customLabel
+            : (_isOpenPanel ? @"File Name:" : @"Save As:")];
         [label setEditable:NO];
         [label setSelectable:NO];
         [label setBezeled:NO];
@@ -902,16 +906,43 @@ THE SOFTWARE. */
 }
 
 -(NSURL *)URL {
-   return [NSURL fileURLWithPath:[self filename]];
+   NSString *path=[self filename];
+   if([path length]==0)
+    return nil;
+   return [NSURL fileURLWithPath:path];
 }
 
 -(NSString *)filename {
-   id ret=nil;
+   NSString *name=nil;
+   NSString *dir=nil;
 	@synchronized(self)
 	{
-		ret=[[_filename copy] autorelease];
+		if([_filename length]==0)
+			return @"";
+		if([_filename hasPrefix:@"/"])
+			return [[_filename copy] autorelease];
+		name=[[_filename copy] autorelease];
+		dir=[[_directory copy] autorelease];
 	}
-	return ret;
+	if([dir length]>0)
+		return [dir stringByAppendingPathComponent:name];
+	return name;
+}
+
+-(NSURL *)directoryURL {
+   NSString *dir=[self directory];
+   if(dir==nil || [dir length]==0)
+    return nil;
+   return [NSURL fileURLWithPath:dir];
+}
+
+-(void)setDirectoryURL:(NSURL *)url {
+   if(url==nil) {
+    [self setDirectory:nil];
+    return;
+   }
+   if([url isFileURL])
+    [self setDirectory:[url path]];
 }
 
 -(NSString *)directory {
@@ -991,6 +1022,11 @@ THE SOFTWARE. */
    return _showsHiddenFiles;
 }
 
+static const char _kSavePanelNameFieldLabelKey = 0;
+static const char _kSavePanelShowsTagFieldKey = 0;
+static const char _kSavePanelExtensionHiddenKey = 0;
+static const char _kSavePanelCanSelectHiddenExtKey = 0;
+
 -(void)setNameFieldStringValue:(NSString *)value {
    [_nameFieldStringValue release];
    _nameFieldStringValue=[value copy];
@@ -998,6 +1034,44 @@ THE SOFTWARE. */
 
 -(NSString *)nameFieldStringValue {
    return _nameFieldStringValue;
+}
+
+-(void)setNameFieldLabel:(NSString *)label {
+   objc_setAssociatedObject(self, &_kSavePanelNameFieldLabelKey, label, OBJC_ASSOCIATION_COPY_NONATOMIC);
+}
+
+-(NSString *)nameFieldLabel {
+   return objc_getAssociatedObject(self, &_kSavePanelNameFieldLabelKey);
+}
+
+-(void)setShowsTagField:(BOOL)flag {
+   objc_setAssociatedObject(self, &_kSavePanelShowsTagFieldKey,
+       [NSNumber numberWithBool:flag], OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+}
+
+-(BOOL)showsTagField {
+   NSNumber *v = objc_getAssociatedObject(self, &_kSavePanelShowsTagFieldKey);
+   return v ? [v boolValue] : NO;
+}
+
+-(void)setExtensionHidden:(BOOL)flag {
+   objc_setAssociatedObject(self, &_kSavePanelExtensionHiddenKey,
+       [NSNumber numberWithBool:flag], OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+}
+
+-(BOOL)isExtensionHidden {
+   NSNumber *v = objc_getAssociatedObject(self, &_kSavePanelExtensionHiddenKey);
+   return v ? [v boolValue] : NO;
+}
+
+-(void)setCanSelectHiddenExtension:(BOOL)flag {
+   objc_setAssociatedObject(self, &_kSavePanelCanSelectHiddenExtKey,
+       [NSNumber numberWithBool:flag], OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+}
+
+-(BOOL)canSelectHiddenExtension {
+   NSNumber *v = objc_getAssociatedObject(self, &_kSavePanelCanSelectHiddenExtKey);
+   return v ? [v boolValue] : NO;
 }
 
 -(void)setMessage:(NSString *)message {
@@ -1089,6 +1163,19 @@ THE SOFTWARE. */
          [inv invoke];
       }
    }
+}
+
+-(void)beginWithCompletionHandler:(void (^)(NSInteger result))handler {
+   NSInteger result = [self runModal];
+   if(handler != NULL)
+    handler(result);
+}
+
+-(void)beginSheetModalForWindow:(NSWindow *)window completionHandler:(void (^)(NSInteger result))handler {
+   (void)window;
+   NSInteger result = [self runModal];
+   if(handler != NULL)
+    handler(result);
 }
 
 @end
