@@ -183,3 +183,99 @@ typedef struct {
 } ReceiveMessage;
 #endif
 
+/* Window list, image capture, and running application registry RPCs (MSG_ID_RPC) */
+enum {
+    kWSWindowListQuery = 8500,
+    kWSRunningAppsQuery = 8501,
+    kWSWindowListCreateImage = 8502,
+};
+
+#define WS_MAX_WINDOW_LIST_ENTRIES 256
+#define WS_MAX_RUNNING_APPS 128
+#define WS_IMAGE_MAX_WINDOWS 512
+
+struct wsRPCWindowListRequest {
+    uint32_t code;              // kWSWindowListQuery
+    uint32_t len;
+    uint32_t option;            // CGWindowListOption
+    uint32_t relativeToWindow;  // CGWindowID
+    uint32_t maxWindows;
+    uint32_t reserved;
+};
+
+struct wsRPCWindowInfo {
+    uint32_t windowID;
+    int32_t pid;
+    int32_t levelKey;           // CGWindowLevelKey
+    int32_t level;              // CGWindowLevel
+    uint32_t isOnscreen;
+    uint32_t styleMask;
+    uint32_t state;             // enum WindowState
+    uint32_t reserved;
+    double x;                   // Quartz/CG top-left origin
+    double y;
+    double w;
+    double h;
+    uint64_t memoryUsage;
+    char ownerName[64];
+    char bundleID[128];
+    char title[128];
+};
+
+struct wsRPCWindowListReplyHeader {
+    uint32_t code;              // kWSWindowListQuery
+    uint32_t len;
+    uint32_t count;
+    uint32_t totalCount;
+};
+
+struct wsRPCRunningAppsRequest {
+    uint32_t code;              // kWSRunningAppsQuery
+    uint32_t len;
+    uint32_t maxApps;
+    uint32_t includeBackground;
+};
+
+struct wsRPCRunningAppInfo {
+    int32_t pid;
+    uint32_t isActive;
+    uint32_t isBackground;
+    uint32_t reserved;
+    char bundleID[128];
+    char name[128];
+    char path[512];
+};
+
+struct wsRPCRunningAppsReplyHeader {
+    uint32_t code;              // kWSRunningAppsQuery
+    uint32_t len;
+    uint32_t count;
+    int32_t activePID;
+    char activeBundleID[128];
+    char activeName[128];
+    char activePath[512];
+};
+
+struct wsRPCWindowListImageRequest {
+    uint32_t code;              // kWSWindowListCreateImage
+    uint32_t len;
+    double x;                   // screenBounds in Quartz/CG top-left coords
+    double y;
+    double w;
+    double h;
+    uint32_t isNullRect;
+    uint32_t isInfiniteRect;
+    uint32_t imageOption;
+    uint32_t windowCount;
+    uint32_t windowIDs[WS_IMAGE_MAX_WINDOWS];
+};
+
+struct wsRPCWindowListImageReply {
+    uint32_t code;              // kWSWindowListCreateImage
+    uint32_t len;
+    uint32_t shmidPlusOne;      // shmid + 1 (0 on failure)
+    uint32_t width;
+    uint32_t height;
+    uint32_t bytesPerRow;
+};
+

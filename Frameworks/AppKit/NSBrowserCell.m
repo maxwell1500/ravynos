@@ -73,8 +73,8 @@ THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR IMPLI
    _alternateImage=value;
 }
 
--(void)setState:(int)value {
-   _state=value;
+-(void)setState:(NSInteger)value {
+   _state=(int)value;
    _isHighlighted=(_state==NSOnState)?YES:NO;
 }
 

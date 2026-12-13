@@ -27,17 +27,13 @@
 
 #include <CoreFoundation/CoreFoundation.h>
 #include <CoreGraphics/CGEvent.h>
-
-static void
-carbon_unimplemented(const char *name)
-{
-	static int logged;
-
-	if (!logged) {
-		logged = 1;
-		fprintf(stderr, "[compat] Carbon: %s is not implemented\n", name);
-	}
-}
+#ifndef __OBJC__
+#define id void *
+#include <CoreGraphics/CGContext.h>
+#undef id
+#else
+#include <CoreGraphics/CGContext.h>
+#endif
 
 
 /*
@@ -459,40 +455,702 @@ GetThemeMetric(uint32_t inMetric, int32_t *outMetric)
 	return 0; /* noErr */
 }
 
-void
-HIThemeDrawButton(void)
+#pragma pack(push, 2)
+
+typedef CGRect HIRect;
+typedef UInt32 HIThemeOrientation;
+typedef UInt32 ThemeDrawState;
+typedef UInt16 ThemeButtonKind;
+typedef UInt16 ThemeButtonValue;
+typedef UInt16 ThemeButtonAdornment;
+typedef UInt16 ThemeMenuItemType;
+typedef UInt16 ThemeMenuState;
+typedef UInt16 ThemeTabDirection;
+typedef UInt32 HIThemeTabSize;
+typedef UInt32 HIThemeTabKind;
+typedef UInt32 HIThemeTabPaneAdornment;
+typedef UInt32 HIThemeGroupBoxKind;
+typedef UInt16 ThemeTrackKind;
+typedef UInt16 ThemeTrackAttributes;
+typedef UInt8  ThemeTrackEnableState;
+typedef UInt8  ThemeTrackPressState;
+typedef UInt8  ThemeThumbDirection;
+
+enum {
+	kHIThemeOrientationNormal   = 0,
+	kHIThemeOrientationInverted = 1
+};
+
+enum {
+	kThemeStateInactive            = 0,
+	kThemeStateActive              = 1,
+	kThemeStatePressed             = 2,
+	kThemeStateUnavailable         = 7,
+	kThemeStateUnavailableInactive = 8
+};
+
+enum {
+	kThemePushButton          = 0,
+	kThemeCheckBox            = 1,
+	kThemeRadioButton         = 2,
+	kThemeBevelButton         = 3,
+	kThemeArrowButton         = 4,
+	kThemePopupButton         = 5,
+	kThemeDisclosureTriangle  = 6,
+	kThemeIncDecButton        = 7,
+	kThemeBevelButtonSmall    = 8,
+	kThemeBevelButtonLarge    = 9,
+	kThemeListHeaderButton    = 10,
+	kThemeRoundButton         = 11,
+	kThemeRoundButtonLarge    = 12,
+	kThemeCheckBoxSmall       = 13,
+	kThemeRadioButtonSmall    = 14,
+	kThemeRoundedBevelButton  = 15,
+	kThemeComboBox            = 16,
+	kThemeComboBoxSmall       = 17,
+	kThemeComboBoxMini        = 18,
+	kThemeCheckBoxMini        = 19,
+	kThemeRadioButtonMini     = 20,
+	kThemeIncDecButtonSmall   = 21,
+	kThemeIncDecButtonMini    = 22,
+	kThemeArrowButtonSmall    = 23,
+	kThemeArrowButtonMini     = 24,
+	kThemePushButtonNormal    = 25,
+	kThemePushButtonSmall     = 26,
+	kThemePushButtonMini      = 27,
+	kThemePopupButtonNormal   = 28,
+	kThemePopupButtonSmall    = 29,
+	kThemePopupButtonMini     = 30,
+	kThemeBevelButtonInset    = 31,
+	kThemePushButtonTextured  = 32,
+	kThemePushButtonTexturedSmall = 33,
+	kThemeRoundButtonHelp     = 34
+};
+
+enum {
+	kThemeButtonOff   = 0,
+	kThemeButtonOn    = 1,
+	kThemeButtonMixed = 2
+};
+
+enum {
+	kThemeAdornmentDefault = (1 << 0),
+	kThemeAdornmentFocus   = (1 << 1)
+};
+
+enum {
+	kThemeScrollBarMedium        = 0,
+	kThemeScrollBarSmall         = 1,
+	kThemeSliderMedium           = 2,
+	kThemeProgressBarMedium      = 3,
+	kThemeIndeterminateBarMedium = 4,
+	kThemeRelevanceBar           = 5,
+	kThemeSliderSmall            = 6,
+	kThemeProgressBarLarge       = 7,
+	kThemeIndeterminateBarLarge  = 8
+};
+
+enum {
+	kThemeTrackHorizontal = (1 << 0),
+	kThemeTrackShowThumb  = (1 << 2)
+};
+
+enum {
+	kThemeTrackActive   = 0,
+	kThemeTrackDisabled = 1,
+	kThemeTrackInactive = 2
+};
+
+enum {
+	kHIThemeGroupBoxKindPrimary         = 0,
+	kHIThemeGroupBoxKindSecondary       = 1,
+	kHIThemeGroupBoxKindPrimaryOpaque   = 3,
+	kHIThemeGroupBoxKindSecondaryOpaque = 4
+};
+
+typedef struct {
+	CFAbsoluteTime start;
+	CFAbsoluteTime current;
+} HIThemeAnimationTimeInfo;
+
+typedef struct {
+	UInt32 index;
+} HIThemeAnimationFrameInfo;
+
+typedef struct {
+	UInt32 version;
+	ThemeDrawState state;
+	ThemeButtonKind kind;
+	ThemeButtonValue value;
+	ThemeButtonAdornment adornment;
+	union {
+		HIThemeAnimationTimeInfo time;
+		HIThemeAnimationFrameInfo frame;
+	} animation;
+} HIThemeButtonDrawInfo;
+
+typedef struct {
+	UInt32 version;
+	ThemeDrawState state;
+	HIThemeGroupBoxKind kind;
+} HIThemeGroupBoxDrawInfo;
+
+typedef struct {
+	UInt32 version;
+	ThemeMenuItemType itemType;
+	ThemeMenuState state;
+} HIThemeMenuItemDrawInfo;
+
+typedef struct {
+	UInt32 version;
+	ThemeDrawState state;
+} HIThemeSeparatorDrawInfo;
+
+typedef struct {
+	UInt32 version;
+	ThemeDrawState state;
+	ThemeTabDirection direction;
+	HIThemeTabSize size;
+	HIThemeTabKind kind;
+	HIThemeTabPaneAdornment adornment;
+} HIThemeTabPaneDrawInfo;
+
+typedef struct {
+	SInt32 viewsize;
+	ThemeTrackPressState pressState;
+} RavynScrollBarTrackInfo;
+
+typedef struct {
+	ThemeThumbDirection thumbDir;
+	ThemeTrackPressState pressState;
+} RavynSliderTrackInfo;
+
+typedef struct {
+	UInt8 phase;
+} RavynProgressTrackInfo;
+
+typedef struct {
+	UInt32 version;
+	ThemeTrackKind kind;
+	HIRect bounds;
+	SInt32 min;
+	SInt32 max;
+	SInt32 value;
+	UInt32 reserved;
+	ThemeTrackAttributes attributes;
+	ThemeTrackEnableState enableState;
+	UInt8 filler1;
+	union {
+		RavynScrollBarTrackInfo scrollbar;
+		RavynSliderTrackInfo slider;
+		RavynProgressTrackInfo progress;
+	} trackInfo;
+} HIThemeTrackDrawInfo;
+
+#pragma pack(pop)
+
+static void
+ravyn_cg_add_rounded_rect(CGContextRef ctx, CGRect r, CGFloat radius)
 {
-	carbon_unimplemented("HIThemeDrawButton");
+	CGFloat maxR = (r.size.width < r.size.height ? r.size.width : r.size.height) * 0.5;
+	if (radius > maxR)
+		radius = maxR;
+	if (radius < 0.0)
+		radius = 0.0;
+
+	CGFloat minX = CGRectGetMinX(r);
+	CGFloat midX = CGRectGetMidX(r);
+	CGFloat maxX = CGRectGetMaxX(r);
+	CGFloat minY = CGRectGetMinY(r);
+	CGFloat midY = CGRectGetMidY(r);
+	CGFloat maxY = CGRectGetMaxY(r);
+
+	CGContextBeginPath(ctx);
+	CGContextMoveToPoint(ctx, minX, midY);
+	CGContextAddArcToPoint(ctx, minX, maxY, midX, maxY, radius);
+	CGContextAddArcToPoint(ctx, maxX, maxY, maxX, midY, radius);
+	CGContextAddArcToPoint(ctx, maxX, minY, midX, minY, radius);
+	CGContextAddArcToPoint(ctx, minX, minY, minX, midY, radius);
+	CGContextClosePath(ctx);
 }
 
-void
-HIThemeDrawGroupBox(void)
+static void
+ravyn_theme_colors(ThemeDrawState state, CGFloat *alphaOut, int *pressedOut)
 {
-	carbon_unimplemented("HIThemeDrawGroupBox");
+	int disabled = (state == kThemeStateUnavailable ||
+	                state == kThemeStateUnavailableInactive);
+	if (alphaOut)
+		*alphaOut = disabled ? 0.45 : (state == kThemeStateInactive ? 0.75 : 1.0);
+	if (pressedOut)
+		*pressedOut = (state == kThemeStatePressed) ? 1 : 0;
 }
 
-void
-HIThemeDrawMenuSeparator(void)
+int32_t
+HIThemeDrawButton(const HIRect *inBounds, const HIThemeButtonDrawInfo *inDrawInfo,
+    CGContextRef inContext, HIThemeOrientation inOrientation, HIRect *outLabelRect)
 {
-	carbon_unimplemented("HIThemeDrawMenuSeparator");
+	if (inBounds == NULL || inDrawInfo == NULL || inContext == NULL)
+		return -50; /* paramErr */
+
+	CGRect r = *inBounds;
+	if (outLabelRect != NULL)
+		*outLabelRect = CGRectInset(r, 4.0, 2.0);
+	if (r.size.width <= 0.0 || r.size.height <= 0.0)
+		return 0;
+
+	CGFloat alpha = 1.0;
+	int pressed = 0;
+	ravyn_theme_colors(inDrawInfo->state, &alpha, &pressed);
+	int flipped = (inOrientation == kHIThemeOrientationNormal);
+
+	CGContextSaveGState(inContext);
+
+	switch (inDrawInfo->kind) {
+	case kThemeCheckBox:
+	case kThemeCheckBoxSmall:
+	case kThemeCheckBoxMini: {
+		CGFloat side = (r.size.width < r.size.height ? r.size.width : r.size.height);
+		if (side > 16.0)
+			side = 16.0;
+		CGRect box = CGRectMake(r.origin.x + 1.0,
+		    r.origin.y + (r.size.height - side) * 0.5, side, side);
+		if (outLabelRect != NULL) {
+			*outLabelRect = CGRectMake(CGRectGetMaxX(box) + 4.0, r.origin.y,
+			    r.size.width > (side + 5.0) ? (r.size.width - side - 5.0) : 0.0,
+			    r.size.height);
+		}
+		ravyn_cg_add_rounded_rect(inContext, box, 3.0);
+		if (inDrawInfo->value == kThemeButtonOn || inDrawInfo->value == kThemeButtonMixed) {
+			if (pressed)
+				CGContextSetRGBFillColor(inContext, 0.08, 0.36, 0.78, alpha);
+			else
+				CGContextSetRGBFillColor(inContext, 0.14, 0.48, 0.94, alpha);
+			CGContextFillPath(inContext);
+			CGContextSetRGBStrokeColor(inContext, 1.0, 1.0, 1.0, alpha);
+			CGContextSetLineWidth(inContext, 1.75);
+			CGContextSetLineCap(inContext, kCGLineCapRound);
+			CGContextBeginPath(inContext);
+			if (inDrawInfo->value == kThemeButtonMixed) {
+				CGContextMoveToPoint(inContext, box.origin.x + side * 0.25, CGRectGetMidY(box));
+				CGContextAddLineToPoint(inContext, box.origin.x + side * 0.75, CGRectGetMidY(box));
+			} else if (flipped) {
+				CGContextMoveToPoint(inContext, box.origin.x + side * 0.22, box.origin.y + side * 0.52);
+				CGContextAddLineToPoint(inContext, box.origin.x + side * 0.42, box.origin.y + side * 0.74);
+				CGContextAddLineToPoint(inContext, box.origin.x + side * 0.78, box.origin.y + side * 0.28);
+			} else {
+				CGContextMoveToPoint(inContext, box.origin.x + side * 0.22, box.origin.y + side * 0.48);
+				CGContextAddLineToPoint(inContext, box.origin.x + side * 0.42, box.origin.y + side * 0.26);
+				CGContextAddLineToPoint(inContext, box.origin.x + side * 0.78, box.origin.y + side * 0.72);
+			}
+			CGContextStrokePath(inContext);
+		} else {
+			CGContextSetRGBFillColor(inContext, pressed ? 0.86 : 0.98, pressed ? 0.86 : 0.98,
+			    pressed ? 0.88 : 0.99, alpha);
+			CGContextDrawPath(inContext, kCGPathFill);
+			ravyn_cg_add_rounded_rect(inContext, CGRectInset(box, 0.5, 0.5), 3.0);
+			CGContextSetRGBStrokeColor(inContext, 0.58, 0.58, 0.62, alpha);
+			CGContextSetLineWidth(inContext, 1.0);
+			CGContextStrokePath(inContext);
+		}
+		break;
+	}
+
+	case kThemeRadioButton:
+	case kThemeRadioButtonSmall:
+	case kThemeRadioButtonMini: {
+		CGFloat side = (r.size.width < r.size.height ? r.size.width : r.size.height);
+		if (side > 16.0)
+			side = 16.0;
+		CGRect circle = CGRectMake(r.origin.x + 1.0,
+		    r.origin.y + (r.size.height - side) * 0.5, side, side);
+		if (outLabelRect != NULL) {
+			*outLabelRect = CGRectMake(CGRectGetMaxX(circle) + 4.0, r.origin.y,
+			    r.size.width > (side + 5.0) ? (r.size.width - side - 5.0) : 0.0,
+			    r.size.height);
+		}
+		if (inDrawInfo->value == kThemeButtonOn) {
+			CGContextSetRGBFillColor(inContext, 0.14, 0.48, 0.94, alpha);
+			CGContextFillEllipseInRect(inContext, circle);
+			CGContextSetRGBFillColor(inContext, 1.0, 1.0, 1.0, alpha);
+			CGContextFillEllipseInRect(inContext, CGRectInset(circle, side * 0.30, side * 0.30));
+		} else {
+			CGContextSetRGBFillColor(inContext, pressed ? 0.86 : 0.98, pressed ? 0.86 : 0.98,
+			    pressed ? 0.88 : 0.99, alpha);
+			CGContextFillEllipseInRect(inContext, circle);
+			CGContextSetRGBStrokeColor(inContext, 0.58, 0.58, 0.62, alpha);
+			CGContextSetLineWidth(inContext, 1.0);
+			CGContextStrokeEllipseInRect(inContext, CGRectInset(circle, 0.5, 0.5));
+		}
+		break;
+	}
+
+	case kThemeDisclosureTriangle:
+	case kThemeArrowButton:
+	case kThemeArrowButtonSmall:
+	case kThemeArrowButtonMini: {
+		CGFloat cx = CGRectGetMidX(r);
+		CGFloat cy = CGRectGetMidY(r);
+		CGFloat sz = (r.size.width < r.size.height ? r.size.width : r.size.height) * 0.35;
+		if (sz < 3.0)
+			sz = 3.0;
+		CGContextSetRGBFillColor(inContext, 0.35, 0.35, 0.38, alpha);
+		CGContextBeginPath(inContext);
+		if (inDrawInfo->value == 1) { /* down */
+			CGFloat dy = flipped ? sz : -sz;
+			CGContextMoveToPoint(inContext, cx - sz, cy - dy * 0.5);
+			CGContextAddLineToPoint(inContext, cx + sz, cy - dy * 0.5);
+			CGContextAddLineToPoint(inContext, cx, cy + dy * 0.8);
+		} else if (inDrawInfo->value == 2) { /* left */
+			CGContextMoveToPoint(inContext, cx + sz * 0.5, cy - sz);
+			CGContextAddLineToPoint(inContext, cx + sz * 0.5, cy + sz);
+			CGContextAddLineToPoint(inContext, cx - sz * 0.8, cy);
+		} else { /* right */
+			CGContextMoveToPoint(inContext, cx - sz * 0.5, cy - sz);
+			CGContextAddLineToPoint(inContext, cx - sz * 0.5, cy + sz);
+			CGContextAddLineToPoint(inContext, cx + sz * 0.8, cy);
+		}
+		CGContextClosePath(inContext);
+		CGContextFillPath(inContext);
+		break;
+	}
+
+	case kThemeRoundButton:
+	case kThemeRoundButtonLarge:
+	case kThemeRoundButtonHelp: {
+		CGRect circle = CGRectInset(r, 0.5, 0.5);
+		CGContextSetRGBFillColor(inContext, pressed ? 0.82 : 0.96, pressed ? 0.82 : 0.96,
+		    pressed ? 0.85 : 0.97, alpha);
+		CGContextFillEllipseInRect(inContext, circle);
+		CGContextSetRGBStrokeColor(inContext, 0.62, 0.62, 0.66, alpha);
+		CGContextSetLineWidth(inContext, 1.0);
+		CGContextStrokeEllipseInRect(inContext, circle);
+		break;
+	}
+
+	default: {
+		int isDefault = (inDrawInfo->adornment & kThemeAdornmentDefault) ||
+		                (inDrawInfo->value == kThemeButtonOn);
+		CGRect box = CGRectInset(r, 0.5, 0.5);
+		CGFloat radius = (inDrawInfo->kind == kThemeListHeaderButton) ? 0.0 : 4.5;
+		ravyn_cg_add_rounded_rect(inContext, box, radius);
+		if (isDefault && !pressed) {
+			CGContextSetRGBFillColor(inContext, 0.16, 0.50, 0.96, alpha);
+		} else if (pressed) {
+			CGContextSetRGBFillColor(inContext, 0.78, 0.80, 0.84, alpha);
+		} else {
+			CGContextSetRGBFillColor(inContext, 0.95, 0.95, 0.96, alpha);
+		}
+		CGContextFillPath(inContext);
+
+		ravyn_cg_add_rounded_rect(inContext, box, radius);
+		if (isDefault)
+			CGContextSetRGBStrokeColor(inContext, 0.10, 0.38, 0.82, alpha);
+		else
+			CGContextSetRGBStrokeColor(inContext, 0.65, 0.65, 0.69, alpha);
+		CGContextSetLineWidth(inContext, 1.0);
+		CGContextStrokePath(inContext);
+
+		if (inDrawInfo->kind == kThemePopupButton ||
+		    inDrawInfo->kind == kThemePopupButtonNormal ||
+		    inDrawInfo->kind == kThemePopupButtonSmall ||
+		    inDrawInfo->kind == kThemePopupButtonMini ||
+		    inDrawInfo->kind == kThemeComboBox ||
+		    inDrawInfo->kind == kThemeComboBoxSmall ||
+		    inDrawInfo->kind == kThemeComboBoxMini) {
+			CGFloat ax = CGRectGetMaxX(box) - 9.0;
+			CGFloat cy = CGRectGetMidY(box);
+			if (ax > CGRectGetMinX(box) + 6.0) {
+				CGContextSetRGBStrokeColor(inContext, 0.30, 0.30, 0.34, alpha);
+				CGContextSetLineWidth(inContext, 1.3);
+				CGContextBeginPath(inContext);
+				CGContextMoveToPoint(inContext, ax - 3.0, cy - 2.0);
+				CGContextAddLineToPoint(inContext, ax, cy - 5.0);
+				CGContextAddLineToPoint(inContext, ax + 3.0, cy - 2.0);
+				CGContextMoveToPoint(inContext, ax - 3.0, cy + 2.0);
+				CGContextAddLineToPoint(inContext, ax, cy + 5.0);
+				CGContextAddLineToPoint(inContext, ax + 3.0, cy + 2.0);
+				CGContextStrokePath(inContext);
+			}
+			if (outLabelRect != NULL) {
+				*outLabelRect = CGRectMake(r.origin.x + 6.0, r.origin.y + 2.0,
+				    r.size.width > 24.0 ? (r.size.width - 24.0) : r.size.width,
+				    r.size.height > 4.0 ? (r.size.height - 4.0) : r.size.height);
+			}
+		}
+		break;
+	}
+	}
+
+	CGContextRestoreGState(inContext);
+	return 0; /* noErr */
 }
 
-void
-HIThemeDrawSeparator(void)
+int32_t
+HIThemeDrawGroupBox(const HIRect *inRect, const HIThemeGroupBoxDrawInfo *inDrawInfo,
+    CGContextRef inContext, HIThemeOrientation inOrientation)
 {
-	carbon_unimplemented("HIThemeDrawSeparator");
+	(void)inOrientation;
+	if (inRect == NULL || inDrawInfo == NULL || inContext == NULL)
+		return -50; /* paramErr */
+
+	CGRect r = CGRectInset(*inRect, 0.5, 0.5);
+	if (r.size.width <= 0.0 || r.size.height <= 0.0)
+		return 0;
+
+	CGFloat alpha = 1.0;
+	ravyn_theme_colors(inDrawInfo->state, &alpha, NULL);
+
+	CGContextSaveGState(inContext);
+	ravyn_cg_add_rounded_rect(inContext, r, 6.0);
+	if (inDrawInfo->kind == kHIThemeGroupBoxKindPrimaryOpaque ||
+	    inDrawInfo->kind == kHIThemeGroupBoxKindSecondaryOpaque) {
+		CGContextSetRGBFillColor(inContext, 0.93, 0.93, 0.94, alpha);
+	} else {
+		CGContextSetRGBFillColor(inContext, 0.50, 0.50, 0.55, 0.06 * alpha);
+	}
+	CGContextFillPath(inContext);
+
+	ravyn_cg_add_rounded_rect(inContext, r, 6.0);
+	CGContextSetRGBStrokeColor(inContext, 0.72, 0.72, 0.75, alpha);
+	CGContextSetLineWidth(inContext, 1.0);
+	CGContextStrokePath(inContext);
+	CGContextRestoreGState(inContext);
+	return 0;
 }
 
-void
-HIThemeDrawTabPane(void)
+int32_t
+HIThemeDrawMenuSeparator(const HIRect *inMenuRect, const HIRect *inItemRect,
+    const HIThemeMenuItemDrawInfo *inItemDrawInfo, CGContextRef inContext,
+    HIThemeOrientation inOrientation)
 {
-	carbon_unimplemented("HIThemeDrawTabPane");
+	(void)inMenuRect;
+	(void)inItemDrawInfo;
+	(void)inOrientation;
+	if (inItemRect == NULL || inContext == NULL)
+		return -50; /* paramErr */
+
+	CGRect r = *inItemRect;
+	if (r.size.width <= 0.0)
+		return 0;
+
+	CGFloat y = CGRectGetMidY(r);
+	CGContextSaveGState(inContext);
+	CGContextSetRGBStrokeColor(inContext, 0.78, 0.78, 0.80, 0.85);
+	CGContextSetLineWidth(inContext, 1.0);
+	CGContextBeginPath(inContext);
+	CGContextMoveToPoint(inContext, CGRectGetMinX(r), y);
+	CGContextAddLineToPoint(inContext, CGRectGetMaxX(r), y);
+	CGContextStrokePath(inContext);
+	CGContextRestoreGState(inContext);
+	return 0;
 }
 
-void
-HIThemeDrawTrack(void)
+int32_t
+HIThemeDrawSeparator(const HIRect *inRect, const HIThemeSeparatorDrawInfo *inDrawInfo,
+    CGContextRef inContext, HIThemeOrientation inOrientation)
 {
-	carbon_unimplemented("HIThemeDrawTrack");
+	(void)inOrientation;
+	if (inRect == NULL || inDrawInfo == NULL || inContext == NULL)
+		return -50; /* paramErr */
+
+	CGRect r = *inRect;
+	if (r.size.width <= 0.0 && r.size.height <= 0.0)
+		return 0;
+
+	CGFloat alpha = 1.0;
+	ravyn_theme_colors(inDrawInfo->state, &alpha, NULL);
+
+	CGContextSaveGState(inContext);
+	CGContextSetRGBStrokeColor(inContext, 0.75, 0.75, 0.78, alpha);
+	CGContextSetLineWidth(inContext, 1.0);
+	CGContextBeginPath(inContext);
+	if (r.size.width >= r.size.height) {
+		CGFloat y = CGRectGetMidY(r);
+		CGContextMoveToPoint(inContext, CGRectGetMinX(r), y);
+		CGContextAddLineToPoint(inContext, CGRectGetMaxX(r), y);
+	} else {
+		CGFloat x = CGRectGetMidX(r);
+		CGContextMoveToPoint(inContext, x, CGRectGetMinY(r));
+		CGContextAddLineToPoint(inContext, x, CGRectGetMaxY(r));
+	}
+	CGContextStrokePath(inContext);
+	CGContextRestoreGState(inContext);
+	return 0;
+}
+
+int32_t
+HIThemeDrawTabPane(const HIRect *inRect, const HIThemeTabPaneDrawInfo *inDrawInfo,
+    CGContextRef inContext, HIThemeOrientation inOrientation)
+{
+	(void)inOrientation;
+	if (inRect == NULL || inDrawInfo == NULL || inContext == NULL)
+		return -50; /* paramErr */
+
+	CGRect r = CGRectInset(*inRect, 0.5, 0.5);
+	if (r.size.width <= 0.0 || r.size.height <= 0.0)
+		return 0;
+
+	CGFloat alpha = 1.0;
+	ravyn_theme_colors(inDrawInfo->state, &alpha, NULL);
+
+	CGContextSaveGState(inContext);
+	ravyn_cg_add_rounded_rect(inContext, r, 5.0);
+	CGContextSetRGBFillColor(inContext, 0.95, 0.95, 0.96, alpha);
+	CGContextFillPath(inContext);
+
+	ravyn_cg_add_rounded_rect(inContext, r, 5.0);
+	CGContextSetRGBStrokeColor(inContext, 0.72, 0.72, 0.75, alpha);
+	CGContextSetLineWidth(inContext, 1.0);
+	CGContextStrokePath(inContext);
+	CGContextRestoreGState(inContext);
+	return 0;
+}
+
+int32_t
+HIThemeDrawTrack(const HIThemeTrackDrawInfo *inDrawInfo, const HIRect *inGhostRect,
+    CGContextRef inContext, HIThemeOrientation inOrientation)
+{
+	(void)inOrientation;
+	if (inDrawInfo == NULL || inContext == NULL)
+		return -50; /* paramErr */
+
+	CGRect r = inDrawInfo->bounds;
+	if (r.size.width <= 0.0 || r.size.height <= 0.0)
+		return 0;
+
+	CGFloat alpha = (inDrawInfo->enableState == kThemeTrackDisabled) ? 0.45 :
+	    (inDrawInfo->enableState == kThemeTrackInactive ? 0.75 : 1.0);
+	double span = (double)inDrawInfo->max - (double)inDrawInfo->min;
+	double frac = (span > 0.0) ? ((double)inDrawInfo->value - (double)inDrawInfo->min) / span : 0.0;
+	if (frac < 0.0) frac = 0.0;
+	if (frac > 1.0) frac = 1.0;
+	int horizontal = (inDrawInfo->attributes & kThemeTrackHorizontal) ||
+	                 (r.size.width > r.size.height);
+
+	CGContextSaveGState(inContext);
+
+	switch (inDrawInfo->kind) {
+	case kThemeScrollBarMedium:
+	case kThemeScrollBarSmall: {
+		ravyn_cg_add_rounded_rect(inContext, r, 4.0);
+		CGContextSetRGBFillColor(inContext, 0.92, 0.92, 0.94, 0.7 * alpha);
+		CGContextFillPath(inContext);
+
+		if (inDrawInfo->enableState != kThemeTrackDisabled &&
+		    (inDrawInfo->attributes & kThemeTrackShowThumb || span > 0.0)) {
+			double totalSpan = span + (double)(inDrawInfo->trackInfo.scrollbar.viewsize > 0
+			    ? inDrawInfo->trackInfo.scrollbar.viewsize : 0);
+			double thumbRatio = (totalSpan > 0.0 && inDrawInfo->trackInfo.scrollbar.viewsize > 0)
+			    ? (double)inDrawInfo->trackInfo.scrollbar.viewsize / totalSpan : 0.25;
+			if (thumbRatio < 0.12) thumbRatio = 0.12;
+			if (thumbRatio > 1.0) thumbRatio = 1.0;
+
+			CGRect thumb;
+			if (horizontal) {
+				CGFloat tw = r.size.width * thumbRatio;
+				if (tw < 18.0 && r.size.width >= 18.0) tw = 18.0;
+				CGFloat tx = r.origin.x + (r.size.width - tw) * frac;
+				thumb = CGRectInset(CGRectMake(tx, r.origin.y, tw, r.size.height), 2.0, 2.0);
+			} else {
+				CGFloat th = r.size.height * thumbRatio;
+				if (th < 18.0 && r.size.height >= 18.0) th = 18.0;
+				CGFloat ty = r.origin.y + (r.size.height - th) * frac;
+				thumb = CGRectInset(CGRectMake(r.origin.x, ty, r.size.width, th), 2.0, 2.0);
+			}
+			ravyn_cg_add_rounded_rect(inContext, thumb, 4.0);
+			CGContextSetRGBFillColor(inContext, 0.56, 0.56, 0.60, 0.85 * alpha);
+			CGContextFillPath(inContext);
+		}
+		if (inGhostRect != NULL && inGhostRect->size.width > 0 && inGhostRect->size.height > 0) {
+			ravyn_cg_add_rounded_rect(inContext, *inGhostRect, 4.0);
+			CGContextSetRGBStrokeColor(inContext, 0.50, 0.50, 0.55, 0.4 * alpha);
+			CGContextSetLineWidth(inContext, 1.0);
+			CGContextStrokePath(inContext);
+		}
+		break;
+	}
+
+	case kThemeSliderMedium:
+	case kThemeSliderSmall: {
+		if (horizontal) {
+			CGFloat cy = CGRectGetMidY(r);
+			CGRect groove = CGRectMake(r.origin.x + 6.0, cy - 2.0,
+			    r.size.width > 12.0 ? r.size.width - 12.0 : r.size.width, 4.0);
+			ravyn_cg_add_rounded_rect(inContext, groove, 2.0);
+			CGContextSetRGBFillColor(inContext, 0.78, 0.78, 0.82, alpha);
+			CGContextFillPath(inContext);
+
+			CGRect fill = CGRectMake(groove.origin.x, groove.origin.y,
+			    groove.size.width * frac, groove.size.height);
+			ravyn_cg_add_rounded_rect(inContext, fill, 2.0);
+			CGContextSetRGBFillColor(inContext, 0.16, 0.50, 0.96, alpha);
+			CGContextFillPath(inContext);
+
+			CGFloat knobR = (inDrawInfo->kind == kThemeSliderSmall) ? 5.5 : 7.0;
+			CGFloat kx = groove.origin.x + groove.size.width * frac;
+			CGRect knob = CGRectMake(kx - knobR, cy - knobR, knobR * 2.0, knobR * 2.0);
+			CGContextSetRGBFillColor(inContext, 1.0, 1.0, 1.0, alpha);
+			CGContextFillEllipseInRect(inContext, knob);
+			CGContextSetRGBStrokeColor(inContext, 0.55, 0.55, 0.60, alpha);
+			CGContextSetLineWidth(inContext, 1.0);
+			CGContextStrokeEllipseInRect(inContext, knob);
+		} else {
+			CGFloat cx = CGRectGetMidX(r);
+			CGRect groove = CGRectMake(cx - 2.0, r.origin.y + 6.0,
+			    4.0, r.size.height > 12.0 ? r.size.height - 12.0 : r.size.height);
+			ravyn_cg_add_rounded_rect(inContext, groove, 2.0);
+			CGContextSetRGBFillColor(inContext, 0.78, 0.78, 0.82, alpha);
+			CGContextFillPath(inContext);
+
+			CGFloat knobR = (inDrawInfo->kind == kThemeSliderSmall) ? 5.5 : 7.0;
+			CGFloat ky = groove.origin.y + groove.size.height * frac;
+			CGRect knob = CGRectMake(cx - knobR, ky - knobR, knobR * 2.0, knobR * 2.0);
+			CGContextSetRGBFillColor(inContext, 1.0, 1.0, 1.0, alpha);
+			CGContextFillEllipseInRect(inContext, knob);
+			CGContextSetRGBStrokeColor(inContext, 0.55, 0.55, 0.60, alpha);
+			CGContextSetLineWidth(inContext, 1.0);
+			CGContextStrokeEllipseInRect(inContext, knob);
+		}
+		break;
+	}
+
+	case kThemeProgressBarMedium:
+	case kThemeProgressBarLarge:
+	case kThemeIndeterminateBarMedium:
+	case kThemeIndeterminateBarLarge:
+	case kThemeRelevanceBar:
+	default: {
+		CGRect track = CGRectInset(r, 0.5, 0.5);
+		ravyn_cg_add_rounded_rect(inContext, track, 3.0);
+		CGContextSetRGBFillColor(inContext, 0.88, 0.88, 0.90, alpha);
+		CGContextFillPath(inContext);
+
+		int isIndeterminate = (inDrawInfo->kind == kThemeIndeterminateBarMedium ||
+		                     inDrawInfo->kind == kThemeIndeterminateBarLarge);
+		CGRect fill = track;
+		if (isIndeterminate) {
+			CGFloat w = track.size.width * 0.35;
+			double p = (double)(inDrawInfo->trackInfo.progress.phase % 100) / 100.0;
+			fill.origin.x = track.origin.x + (track.size.width - w) * p;
+			fill.size.width = w;
+		} else {
+			fill.size.width = track.size.width * frac;
+		}
+		if (fill.size.width > 1.0) {
+			ravyn_cg_add_rounded_rect(inContext, fill, 3.0);
+			CGContextSetRGBFillColor(inContext, 0.16, 0.50, 0.96, alpha);
+			CGContextFillPath(inContext);
+		}
+		ravyn_cg_add_rounded_rect(inContext, track, 3.0);
+		CGContextSetRGBStrokeColor(inContext, 0.68, 0.68, 0.72, alpha);
+		CGContextSetLineWidth(inContext, 1.0);
+		CGContextStrokePath(inContext);
+		break;
+	}
+	}
+
+	CGContextRestoreGState(inContext);
+	return 0; /* noErr */
 }
 
 uint32_t

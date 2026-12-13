@@ -6,6 +6,7 @@
  * what dyld's two-level bind needs.  CoreServices is where a stock binary
  * records these, even though they originated in CarbonCore.
  */
+#include <MacTypes.h>
 #include <CoreFoundation/CoreFoundation.h>
 #include <dirent.h>
 #include <errno.h>
@@ -48,8 +49,20 @@ void DisposeHandle(Handle h)
 
 Size GetAliasSizeFromPtr(const void *alias)
 {
-	(void)alias;
-	return 0;
+	const uint8_t *p;
+	uint16_t beSize, beVer, leVer;
+
+	if (alias == NULL)
+		return 0;
+	p = (const uint8_t *)alias;
+	beSize = (uint16_t)(((uint16_t)p[4] << 8) | p[5]);
+	beVer = (uint16_t)(((uint16_t)p[6] << 8) | p[7]);
+	leVer = (uint16_t)(((uint16_t)p[7] << 8) | p[6]);
+	if (beVer == 2 || beVer == 3)
+		return (Size)beSize;
+	if (leVer == 2 || leVer == 3)
+		return (Size)(((uint16_t)p[5] << 8) | p[4]);
+	return (beSize >= 6) ? (Size)beSize : 0;
 }
 
 #pragma pack(push, 2)
@@ -118,8 +131,19 @@ fill_hfs_unistr(const char *utf8, RavynHFSUniStr255 *out)
 {
 	size_t i, len;
 	memset(out, 0, sizeof(*out));
-	if (utf8 == NULL)
+	if (utf8 == NULL || utf8[0] == '\0')
 		return;
+	CFStringRef cfStr = CFStringCreateWithCString(kCFAllocatorDefault, utf8, kCFStringEncodingUTF8);
+	if (cfStr != NULL) {
+		CFIndex n = CFStringGetLength(cfStr);
+		if (n > 255)
+			n = 255;
+		if (n > 0)
+			CFStringGetCharacters(cfStr, CFRangeMake(0, n), out->unicode);
+		out->length = (uint16_t)n;
+		CFRelease(cfStr);
+		return;
+	}
 	len = strlen(utf8);
 	if (len > 255)
 		len = 255;

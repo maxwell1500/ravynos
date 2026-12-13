@@ -110,7 +110,7 @@ static NSString *NSControlCellClassName(Class cls) {
    return [_cell action];
 }
 
--(int)tag {
+-(NSInteger)tag {
    return _tag;
 }
 
@@ -199,7 +199,7 @@ static NSString *NSControlCellClassName(Class cls) {
    return _cell;
 }
 
--(int)selectedTag {
+-(NSInteger)selectedTag {
    return [[self selectedCell] tag];
 }
 
@@ -217,8 +217,8 @@ static NSString *NSControlCellClassName(Class cls) {
    [_cell setAction:action];
 }
 
--(void)setTag:(int)tag {
-   _tag=tag;
+-(void)setTag:(NSInteger)tag {
+   _tag=(int)tag;
 }
 
 -(void)setFont:(NSFont *)font {
@@ -236,7 +236,7 @@ static NSString *NSControlCellClassName(Class cls) {
    [self setNeedsDisplay:YES];
 }
 
--(void)setFloatingPointFormat:(BOOL)fpp left:(unsigned)left right:(unsigned)right {
+-(void)setFloatingPointFormat:(BOOL)fpp left:(NSUInteger)left right:(NSUInteger)right {
    [_cell setFloatingPointFormat:fpp left:left right:right];
 }
 

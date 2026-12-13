@@ -28,12 +28,14 @@ THE SOFTWARE. */
 #import <AppKit/NSRaise.h>
 #import <AppKit/NSView.h>
 #import <AppKit/NSWindow.h>
+#import <AppKit/NSWindow-Drag.h>
 
 #import <WindowServer/message.h>
 #import <WindowServer/rpc.h>
 
 #include <mach/mach.h>
 #include <servers/bootstrap.h>
+#include <unistd.h>
 
 extern mach_port_t bootstrap_port;
 extern void bootstrap_init(void);
@@ -67,9 +69,10 @@ extern kern_return_t _windowServerRPC(void *data, size_t len, void *replyBuf, in
     NSPoint _draggingLocation;
     NSImage *_draggedImage;
     NSPoint _draggedImageLocation;
+    NSPoint _imageOffset;
     NSPasteboard *_draggingPasteboard;
     id _draggingSource;
-    int _sequenceNumber;
+    NSInteger _sequenceNumber;
     NSWindow *_proxyWindow;
 }
 
@@ -78,8 +81,10 @@ extern kern_return_t _windowServerRPC(void *data, size_t len, void *replyBuf, in
 - (void)setDraggingLocation:(NSPoint)location;
 - (void)setDraggedImage:(NSImage *)image;
 - (void)setDraggedImageLocation:(NSPoint)location;
+- (void)setImageOffset:(NSPoint)offset;
 - (void)setDraggingPasteboard:(NSPasteboard *)pasteboard;
 - (void)setDraggingSource:(id)source;
+- (void)setSequenceNumber:(NSInteger)seq;
 - (void)setProxyWindow:(NSWindow *)window;
 
 @end
@@ -122,6 +127,9 @@ extern kern_return_t _windowServerRPC(void *data, size_t len, void *replyBuf, in
 - (void)setDraggedImageLocation:(NSPoint)location {
     _draggedImageLocation = location;
 }
+- (void)setImageOffset:(NSPoint)offset {
+    _imageOffset = offset;
+}
 - (void)setDraggingPasteboard:(NSPasteboard *)pasteboard {
     if(pasteboard == nil)
         return;
@@ -131,6 +139,9 @@ extern kern_return_t _windowServerRPC(void *data, size_t len, void *replyBuf, in
 - (void)setDraggingSource:(id)source {
     [_draggingSource release];
     _draggingSource = [source retain];
+}
+- (void)setSequenceNumber:(NSInteger)seq {
+    _sequenceNumber = seq;
 }
 - (void)setProxyWindow:(NSWindow *)window {
     [_proxyWindow release];
@@ -158,10 +169,14 @@ extern kern_return_t _windowServerRPC(void *data, size_t len, void *replyBuf, in
 - (id)draggingSource {
     return _draggingSource;
 }
-- (int)draggingSequenceNumber {
+- (NSInteger)draggingSequenceNumber {
     return _sequenceNumber;
 }
 - (NSArray *)namesOfPromisedFilesDroppedAtDestination:(NSURL *)destination {
+    if(_draggingSource != nil &&
+       [_draggingSource respondsToSelector:@selector(namesOfPromisedFilesDroppedAtDestination:)]) {
+        return [_draggingSource namesOfPromisedFilesDroppedAtDestination:destination];
+    }
     return nil;
 }
 - (void)slideDraggedImageTo:(NSPoint)point {
@@ -169,8 +184,8 @@ extern kern_return_t _windowServerRPC(void *data, size_t len, void *replyBuf, in
      * redraw. */
     if(_proxyWindow == nil)
         return;
-    [_proxyWindow setFrameOrigin:NSMakePoint(point.x - _draggedImageLocation.x,
-                                            point.y - _draggedImageLocation.y)];
+    [_proxyWindow setFrameOrigin:NSMakePoint(point.x - _imageOffset.x,
+                                            point.y - _imageOffset.y)];
 }
 
 @end
@@ -178,6 +193,9 @@ extern kern_return_t _windowServerRPC(void *data, size_t len, void *replyBuf, in
 @interface WSDraggingManager : NSDraggingManager {
     NSMutableArray *_registeredWindows;
     id _localDraggingSource;
+    id _remoteTarget;
+    NSWindow *_remoteWindow;
+    NSInteger _remoteSequenceNumber;
 }
 -(void)handleRemoteDragEvent:(const struct mach_drag_event *)event;
 @end
@@ -194,8 +212,10 @@ extern kern_return_t _windowServerRPC(void *data, size_t len, void *replyBuf, in
 
 -(id)init {
     self = [super init];
-    if(self != nil)
+    if(self != nil) {
         _registeredWindows = [[NSMutableArray alloc] init];
+        _remoteSequenceNumber = 1;
+    }
     return self;
 }
 
@@ -207,14 +227,24 @@ extern kern_return_t _windowServerRPC(void *data, size_t len, void *replyBuf, in
 -(void)registerWindow:(NSWindow *)window dragTypes:(NSArray *)types {
     if(window == nil)
         return;
-    [_registeredWindows addObject:@{@"window": window, @"types": types != nil ? types : [NSArray array]}];
+    [self unregisterWindow:window];
+    [_registeredWindows addObject:@{
+        @"windowValue": [NSValue valueWithNonretainedObject:window],
+        @"types": types != nil ? types : [NSArray array]
+    }];
 }
 
 -(void)unregisterWindow:(NSWindow *)window {
-    unsigned i;
+    NSUInteger i;
+    if(window == nil)
+        return;
+    if(_remoteWindow == window) {
+        _remoteTarget = nil;
+        _remoteWindow = nil;
+    }
     for(i = [_registeredWindows count]; i > 0; i--) {
         NSDictionary *entry = [_registeredWindows objectAtIndex:i - 1];
-        if([entry objectForKey:@"window"] == window)
+        if([[entry objectForKey:@"windowValue"] nonretainedObjectValue] == window)
             [_registeredWindows removeObjectAtIndex:i - 1];
     }
 }
@@ -252,7 +282,7 @@ extern kern_return_t _windowServerRPC(void *data, size_t len, void *replyBuf, in
 }
 
 /* Send a drag event to another app through the WindowServer. */
--(void)_sendDragEvent:(int)subcode toWindow:(int)windowID atPoint:(NSPoint)point {
+-(void)_sendDragEvent:(int)subcode toWindow:(int)windowID atPoint:(NSPoint)point operationMask:(NSDragOperation)operationMask {
     struct mach_drag_event ev;
     Message msg;
     mach_port_t port;
@@ -265,6 +295,7 @@ extern kern_return_t _windowServerRPC(void *data, size_t len, void *replyBuf, in
     memset(&ev, 0, sizeof(ev));
     ev.subcode = (uint32_t)subcode;
     ev.windowID = (uint32_t)windowID;
+    ev.operationMask = (operationMask == NSDragOperationEvery) ? UINT32_MAX : (uint32_t)operationMask;
     ev.x = point.x;
     ev.y = point.y;
 
@@ -299,6 +330,7 @@ extern kern_return_t _windowServerRPC(void *data, size_t len, void *replyBuf, in
     NSPoint location;
     WSDraggingInfo *info;
     id receiver;
+    NSDragOperation mask;
 
     if(event == NULL)
         return;
@@ -310,41 +342,69 @@ extern kern_return_t _windowServerRPC(void *data, size_t len, void *replyBuf, in
     /* Screen point -> window coordinates (bottom-left origin). */
     location = NSMakePoint(event->x - [window frame].origin.x,
                            event->y - [window frame].origin.y);
+    mask = (event->operationMask == UINT32_MAX)
+        ? NSDragOperationEvery
+        : (NSDragOperation)event->operationMask;
 
     info = [[WSDraggingInfo alloc] init];
     [info setDraggingDestinationWindow:window];
     [info setDraggingLocation:location];
-    [info setDraggingSourceOperationMask:(NSDragOperation)event->operationMask];
+    [info setDraggedImageLocation:location];
+    [info setDraggingSourceOperationMask:mask];
     [info setDraggingPasteboard:[NSPasteboard pasteboardWithName:NSDragPboard]];
+    [info setSequenceNumber:_remoteSequenceNumber];
 
     receiver = [window _receiverForDragSession:info];
-    if(receiver == nil) {
-        [info release];
-        return;
-    }
 
     switch(event->subcode) {
         case DRAG_ENTER:
-            if([receiver respondsToSelector:@selector(draggingEntered:)])
-                [receiver draggingEntered:info];
+            if(_remoteTarget != nil && _remoteTarget != receiver) {
+                if([_remoteTarget respondsToSelector:@selector(draggingExited:)])
+                    [_remoteTarget draggingExited:info];
+            }
+            _remoteWindow = window;
+            _remoteTarget = receiver;
+            if(_remoteTarget != nil && [_remoteTarget respondsToSelector:@selector(draggingEntered:)])
+                [_remoteTarget draggingEntered:info];
             break;
         case DRAG_MOVE:
-            if([receiver respondsToSelector:@selector(draggingUpdated:)])
-                [receiver draggingUpdated:info];
+            if(_remoteWindow != window || _remoteTarget != receiver) {
+                if(_remoteTarget != nil && [_remoteTarget respondsToSelector:@selector(draggingExited:)])
+                    [_remoteTarget draggingExited:info];
+                _remoteWindow = window;
+                _remoteTarget = receiver;
+                if(_remoteTarget != nil && [_remoteTarget respondsToSelector:@selector(draggingEntered:)])
+                    [_remoteTarget draggingEntered:info];
+            } else if(_remoteTarget != nil && [_remoteTarget respondsToSelector:@selector(draggingUpdated:)]) {
+                [_remoteTarget draggingUpdated:info];
+            }
             break;
-        case DRAG_EXIT:
-            if([receiver respondsToSelector:@selector(draggingExited:)])
-                [receiver draggingExited:info];
+        case DRAG_EXIT: {
+            id exitTarget = _remoteTarget != nil ? _remoteTarget : receiver;
+            if(exitTarget != nil && [exitTarget respondsToSelector:@selector(draggingExited:)])
+                [exitTarget draggingExited:info];
+            _remoteTarget = nil;
+            _remoteWindow = nil;
+            _remoteSequenceNumber++;
             break;
+        }
         case DRAG_DROP: {
-            BOOL performed = NO;
+            id dropTarget = receiver != nil ? receiver : _remoteTarget;
+            BOOL performed = YES;
 
-            if([receiver respondsToSelector:@selector(prepareForDragOperation:)])
-                performed = [receiver prepareForDragOperation:info];
-            if(performed && [receiver respondsToSelector:@selector(performDragOperation:)])
-                performed = [receiver performDragOperation:info];
-            if(performed && [receiver respondsToSelector:@selector(concludeDragOperation:)])
-                [receiver concludeDragOperation:info];
+            if(dropTarget != nil) {
+                if([dropTarget respondsToSelector:@selector(prepareForDragOperation:)])
+                    performed = [dropTarget prepareForDragOperation:info];
+                if(performed && [dropTarget respondsToSelector:@selector(performDragOperation:)])
+                    performed = [dropTarget performDragOperation:info];
+                else
+                    performed = NO;
+                if(performed && [dropTarget respondsToSelector:@selector(concludeDragOperation:)])
+                    [dropTarget concludeDragOperation:info];
+            }
+            _remoteTarget = nil;
+            _remoteWindow = nil;
+            _remoteSequenceNumber++;
             break;
         }
         default:
@@ -405,37 +465,83 @@ extern kern_return_t _windowServerRPC(void *data, size_t len, void *replyBuf, in
     return proxy;
 }
 
+-(BOOL)_findTargetAtScreenPoint:(NSPoint)screenPoint proxy:(NSWindow *)proxy windowID:(int *)windowID pid:(pid_t *)pid {
+    BOOL hit = [self _hitTestAtScreenPoint:screenPoint windowID:windowID pid:pid];
+
+    /* WindowServer's windowUnderPointer: does not skip ignoresMouseEvents
+     * windows, so the drag proxy window can shadow the real drop target
+     * when offset places the image under the cursor. */
+    if(hit && proxy != nil && *windowID == [proxy windowNumber]) {
+        [proxy orderOut:nil];
+        hit = [self _hitTestAtScreenPoint:screenPoint windowID:windowID pid:pid];
+        [proxy orderFront:nil];
+    }
+
+    if(!hit) {
+        /* Local fallback when WindowServer RPC is unavailable. */
+        NSArray *windows = [NSApp orderedWindows];
+        if([windows count] == 0)
+            windows = [NSApp windows];
+        for(NSWindow *win in windows) {
+            if(win == proxy || ![win isVisible] || [win isMiniaturized])
+                continue;
+            if(NSPointInRect(screenPoint, [win frame])) {
+                if(windowID != NULL)
+                    *windowID = [win windowNumber];
+                if(pid != NULL)
+                    *pid = getpid();
+                return YES;
+            }
+        }
+        return NO;
+    }
+
+    return YES;
+}
+
 // Location is expected to be in the same window coordinate system as the event
 -(void)dragImage:(NSImage *)image at:(NSPoint)location offset:(NSSize)offset event:(NSEvent *)event pasteboard:(NSPasteboard *)pasteboard source:(id)source slideBack:(BOOL)slideBack {
+    static NSInteger sNextSequenceNumber = 1;
     WSDraggingInfo *info = [[WSDraggingInfo alloc] init];
     NSWindow *proxy;
-    NSView *currentTarget = nil;
+    id currentTarget = nil;
     int currentTargetWindow = 0;
     pid_t currentTargetPid = 0;
     NSDragOperation operation = NSDragOperationNone;
+    NSDragOperation localMask = NSDragOperationEvery;
+    NSDragOperation remoteMask = NSDragOperationEvery;
     NSPoint startPoint;
+    NSPoint lastImageOrigin;
     BOOL finished = NO;
 
     if(source != nil)
         _localDraggingSource = source;
 
+    if(source != nil && [source respondsToSelector:@selector(draggingSourceOperationMaskForLocal:)]) {
+        localMask = [source draggingSourceOperationMaskForLocal:YES];
+        remoteMask = [source draggingSourceOperationMaskForLocal:NO];
+    }
+
+    [info setSequenceNumber:sNextSequenceNumber++];
     [info setDraggingSource:source];
     [info setDraggingPasteboard:pasteboard];
     [info setDraggedImage:image];
-    [info setDraggedImageLocation:NSMakePoint(offset.width, offset.height)];
-    if(source != nil && [source respondsToSelector:@selector(draggingSourceOperationMaskForLocal:)])
-        [info setDraggingSourceOperationMask:[source draggingSourceOperationMaskForLocal:YES]];
-    else
-        [info setDraggingSourceOperationMask:NSDragOperationEvery];
+    [info setImageOffset:NSMakePoint(offset.width, offset.height)];
+    [info setDraggingSourceOperationMask:localMask];
 
     proxy = [self _createProxyWindowWithImage:image offset:offset];
     [info setProxyWindow:proxy];
 
-    startPoint = event != nil ? [self _screenPointForEvent:event] : location;
-    [proxy setFrameOrigin:NSMakePoint(startPoint.x - offset.width, startPoint.y - offset.height)];
+    if(event != nil) {
+        startPoint = [self _screenPointForEvent:event];
+    } else {
+        startPoint = location;
+    }
+    lastImageOrigin = NSMakePoint(startPoint.x - offset.width, startPoint.y - offset.height);
+    [proxy setFrameOrigin:lastImageOrigin];
 
     if(source != nil && [source respondsToSelector:@selector(draggedImage:beganAt:)])
-        [source draggedImage:image beganAt:startPoint];
+        [source draggedImage:image beganAt:lastImageOrigin];
 
     while(!finished) {
         NSEvent *e = [NSApp nextEventMatchingMask:(NSLeftMouseDraggedMask | NSLeftMouseUpMask)
@@ -453,19 +559,20 @@ extern kern_return_t _windowServerRPC(void *data, size_t len, void *replyBuf, in
         if([e type] == NSLeftMouseUp)
             finished = YES;
 
-        [proxy setFrameOrigin:NSMakePoint(screenPoint.x - offset.width, screenPoint.y - offset.height)];
-        [info setDraggingLocation:screenPoint];
+        lastImageOrigin = NSMakePoint(screenPoint.x - offset.width, screenPoint.y - offset.height);
+        [proxy setFrameOrigin:lastImageOrigin];
 
         if(source != nil && [source respondsToSelector:@selector(draggedImage:movedTo:)])
-            [source draggedImage:image movedTo:screenPoint];
+            [source draggedImage:image movedTo:lastImageOrigin];
 
-        if(![self _hitTestAtScreenPoint:screenPoint windowID:&windowID pid:&pid]) {
-            /* Left the screen: tell the old target we are gone. */
+        if(![self _findTargetAtScreenPoint:screenPoint proxy:proxy windowID:&windowID pid:&pid]) {
+            /* Left all windows: tell the old target we are gone. */
             if(currentTarget != nil) {
-                [currentTarget draggingExited:info];
+                if([currentTarget respondsToSelector:@selector(draggingExited:)])
+                    [currentTarget draggingExited:info];
                 currentTarget = nil;
-            } else if(currentTargetWindow != 0) {
-                [self _sendDragEvent:DRAG_EXIT toWindow:currentTargetWindow atPoint:screenPoint];
+            } else if(currentTargetWindow != 0 && currentTargetPid != getpid()) {
+                [self _sendDragEvent:DRAG_EXIT toWindow:currentTargetWindow atPoint:screenPoint operationMask:remoteMask];
             }
             currentTargetWindow = 0;
             currentTargetPid = 0;
@@ -477,42 +584,91 @@ extern kern_return_t _windowServerRPC(void *data, size_t len, void *replyBuf, in
 
         if(windowID != currentTargetWindow) {
             /* A different window: exit the old one, enter the new one. */
-            if(currentTarget != nil)
-                [currentTarget draggingExited:info];
-            else if(currentTargetWindow != 0)
-                [self _sendDragEvent:DRAG_EXIT toWindow:currentTargetWindow atPoint:screenPoint];
+            if(currentTarget != nil) {
+                if([currentTarget respondsToSelector:@selector(draggingExited:)])
+                    [currentTarget draggingExited:info];
+            } else if(currentTargetWindow != 0 && currentTargetPid != getpid()) {
+                [self _sendDragEvent:DRAG_EXIT toWindow:currentTargetWindow atPoint:screenPoint operationMask:remoteMask];
+            }
 
             currentTarget = nil;
             currentTargetWindow = windowID;
             currentTargetPid = pid;
+            operation = NSDragOperationNone;
 
             if(pid == getpid()) {
                 NSWindow *window = [NSApp windowWithWindowNumber:windowID];
                 if(window != nil) {
+                    NSPoint winPoint = NSMakePoint(screenPoint.x - [window frame].origin.x,
+                                                   screenPoint.y - [window frame].origin.y);
                     [info setDraggingDestinationWindow:window];
-                    currentTarget = [self _viewUnderPoint:screenPoint inWindow:window];
-                    if(currentTarget != nil)
+                    [info setDraggingSourceOperationMask:localMask];
+                    [info setDraggingLocation:winPoint];
+                    [info setDraggedImageLocation:NSMakePoint(winPoint.x - offset.width,
+                                                              winPoint.y - offset.height)];
+                    currentTarget = [window _receiverForDragSession:info];
+                    if(currentTarget != nil && [currentTarget respondsToSelector:@selector(draggingEntered:)])
                         operation = [currentTarget draggingEntered:info];
                 }
             } else {
-                [self _sendDragEvent:DRAG_ENTER toWindow:windowID atPoint:screenPoint];
+                [info setDraggingDestinationWindow:nil];
+                [info setDraggingSourceOperationMask:remoteMask];
+                [info setDraggingLocation:screenPoint];
+                [info setDraggedImageLocation:lastImageOrigin];
+                [self _sendDragEvent:DRAG_ENTER toWindow:windowID atPoint:screenPoint operationMask:remoteMask];
             }
-        } else if(currentTarget != nil) {
-            operation = [currentTarget draggingUpdated:info];
+        } else if(pid == getpid()) {
+            NSWindow *window = [NSApp windowWithWindowNumber:windowID];
+            if(window != nil) {
+                NSPoint winPoint = NSMakePoint(screenPoint.x - [window frame].origin.x,
+                                               screenPoint.y - [window frame].origin.y);
+                id newTarget;
+
+                [info setDraggingDestinationWindow:window];
+                [info setDraggingSourceOperationMask:localMask];
+                [info setDraggingLocation:winPoint];
+                [info setDraggedImageLocation:NSMakePoint(winPoint.x - offset.width,
+                                                          winPoint.y - offset.height)];
+                newTarget = [window _receiverForDragSession:info];
+                if(newTarget != currentTarget) {
+                    if(currentTarget != nil && [currentTarget respondsToSelector:@selector(draggingExited:)])
+                        [currentTarget draggingExited:info];
+                    currentTarget = newTarget;
+                    if(currentTarget != nil && [currentTarget respondsToSelector:@selector(draggingEntered:)])
+                        operation = [currentTarget draggingEntered:info];
+                    else
+                        operation = NSDragOperationNone;
+                } else if(currentTarget != nil && [currentTarget respondsToSelector:@selector(draggingUpdated:)]) {
+                    operation = [currentTarget draggingUpdated:info];
+                }
+            }
         } else if(currentTargetPid != getpid()) {
-            [self _sendDragEvent:DRAG_MOVE toWindow:windowID atPoint:screenPoint];
+            [info setDraggingLocation:screenPoint];
+            [info setDraggedImageLocation:lastImageOrigin];
+            [self _sendDragEvent:DRAG_MOVE toWindow:windowID atPoint:screenPoint operationMask:remoteMask];
         }
 
         if(finished) {
             if(currentTarget != nil && operation != NSDragOperationNone) {
-                if([currentTarget prepareForDragOperation:info] &&
-                   [currentTarget performDragOperation:info]) {
-                    [currentTarget concludeDragOperation:info];
+                BOOL prepared = YES;
+                BOOL performed = NO;
+                if([currentTarget respondsToSelector:@selector(prepareForDragOperation:)])
+                    prepared = [currentTarget prepareForDragOperation:info];
+                if(prepared && [currentTarget respondsToSelector:@selector(performDragOperation:)])
+                    performed = [currentTarget performDragOperation:info];
+                if(performed) {
+                    if([currentTarget respondsToSelector:@selector(concludeDragOperation:)])
+                        [currentTarget concludeDragOperation:info];
                 } else {
                     operation = NSDragOperationNone;
                 }
             } else if(currentTargetWindow != 0 && currentTargetPid != getpid()) {
-                [self _sendDragEvent:DRAG_DROP toWindow:currentTargetWindow atPoint:screenPoint];
+                [self _sendDragEvent:DRAG_DROP toWindow:currentTargetWindow atPoint:screenPoint operationMask:remoteMask];
+                if(remoteMask != NSDragOperationNone) {
+                    operation = (remoteMask & NSDragOperationCopy)
+                        ? NSDragOperationCopy
+                        : NSDragOperationGeneric;
+                }
             }
         }
     }
@@ -521,7 +677,7 @@ extern kern_return_t _windowServerRPC(void *data, size_t len, void *replyBuf, in
         [info slideDraggedImageTo:startPoint];
     }
     if(source != nil && [source respondsToSelector:@selector(draggedImage:endedAt:operation:)])
-        [source draggedImage:image endedAt:startPoint operation:operation];
+        [source draggedImage:image endedAt:lastImageOrigin operation:operation];
 
     [proxy orderOut:nil];
     [proxy release];

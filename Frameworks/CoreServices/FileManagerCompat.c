@@ -242,9 +242,21 @@ FSFindFolder(SInt16 vRefNum, OSType folderType, Boolean createFolder,
 	user = (vRefNum == kUserDomain);
 
 	switch (folderType) {
-	case kTemporaryFolderType:
+	case kTemporaryFolderType: {
+		const char *tmp = (user || vRefNum == kOnAppropriateDisk) ? getenv("TMPDIR") : NULL;
+		if (tmp != NULL && tmp[0] != '\0') {
+			size_t tlen = strlen(tmp);
+			while (tlen > 1 && tmp[tlen - 1] == '/')
+				tlen--;
+			if (tlen < sizeof(path)) {
+				memcpy(path, tmp, tlen);
+				path[tlen] = '\0';
+				break;
+			}
+		}
 		snprintf(path, sizeof(path), "/tmp");
 		break;
+	}
 	case kSystemFolderType:
 		snprintf(path, sizeof(path), "/System");
 		break;
@@ -433,6 +445,51 @@ volume_is_root(FSIORefNum volume, unsigned long volumeIndex)
 	return (volume == kFSInvalidVolumeRefNum || volume == 0 || volume == 1);
 }
 
+static int
+lookup_volume_statfs(FSIORefNum volume, unsigned long volumeIndex,
+    struct statfs *outFs, FSIORefNum *outVolRef)
+{
+	int count = getfsstat(NULL, 0, MNT_NOWAIT);
+	if (count > 0) {
+		struct statfs *list = (struct statfs *)calloc((size_t)count, sizeof(struct statfs));
+		if (list != NULL) {
+			int got = getfsstat(list, count * (int)sizeof(struct statfs), MNT_NOWAIT);
+			if (got > 0) {
+				int idx = -1;
+				if (volumeIndex >= 1) {
+					if ((int)volumeIndex <= got)
+						idx = (int)volumeIndex - 1;
+				} else if (volume == kFSInvalidVolumeRefNum || volume == 0 || volume == 1) {
+					for (int i = 0; i < got; i++) {
+						if (strcmp(list[i].f_mntonname, "/") == 0) {
+							idx = i;
+							break;
+						}
+					}
+					if (idx < 0)
+						idx = 0;
+				} else if (volume > 1 && (int)volume <= got) {
+					idx = (int)volume - 1;
+				}
+				if (idx >= 0) {
+					*outFs = list[idx];
+					*outVolRef = (FSIORefNum)(idx + 1);
+					free(list);
+					return (1);
+				}
+			}
+			free(list);
+			return (0);
+		}
+	}
+	if (!volume_is_root(volume, volumeIndex))
+		return (0);
+	if (statfs("/", outFs) != 0)
+		return (0);
+	*outVolRef = 1;
+	return (1);
+}
+
 static void
 volume_name_for(const struct statfs *fs, HFSUniStr255 *name)
 {
@@ -441,6 +498,14 @@ volume_name_for(const struct statfs *fs, HFSUniStr255 *name)
 
 	memset(name, 0, sizeof(*name));
 	base = fs->f_mntonname;
+	if (strcmp(base, "/") == 0) {
+		const char *rootName = "ravynOS";
+		len = strlen(rootName);
+		for (i = 0; i < len; i++)
+			name->unicode[i] = (unsigned char)rootName[i];
+		name->length = (UniCharCount)len;
+		return;
+	}
 	len = strlen(base);
 	i = len;
 	while (i > 1 && base[i - 1] == '/')
@@ -466,14 +531,13 @@ FSGetVolumeInfo(FSIORefNum volume, unsigned long volumeIndex,
     HFSUniStr255 *volumeName, FSRef *rootDirectory)
 {
 	struct statfs fs;
+	FSIORefNum volRef = 1;
 
-	if (!volume_is_root(volume, volumeIndex))
+	if (!lookup_volume_statfs(volume, volumeIndex, &fs, &volRef))
 		return (nsvErr);
-	if (statfs("/", &fs) != 0)
-		return (fnfErr);
 
 	if (actualVolume != NULL)
-		*actualVolume = 1;
+		*actualVolume = volRef;
 
 	if (info != NULL) {
 		memset(info, 0, sizeof(*info));
@@ -484,16 +548,20 @@ FSGetVolumeInfo(FSIORefNum volume, unsigned long volumeIndex,
 		}
 		if (whichInfo & kFSVolInfoBlocks) {
 			info->blockSize = (UInt32)fs.f_bsize;
-			info->totalBlocks = (UInt32)((UInt64)fs.f_blocks * (UInt64)fs.f_bsize / (UInt64)fs.f_bsize);
-			info->freeBlocks = (UInt32)((UInt64)fs.f_bavail * (UInt64)fs.f_bsize / (UInt64)fs.f_bsize);
+			info->totalBlocks = (UInt32)fs.f_blocks;
+			info->freeBlocks = (UInt32)fs.f_bavail;
 			info->nextAllocation = 0;
+		}
+		if (whichInfo & kFSVolInfoFlags) {
+			if (fs.f_flags & MNT_RDONLY)
+				info->flags |= 0x0080u; /* kFSVolFlagSoftwareLockedMask */
 		}
 		if (whichInfo & kFSVolInfoFSInfo) {
 			info->filesystemID = 0;
-			info->signature = 0;
+			info->signature = 0x482Bu; /* 'H+' */
 		}
 		if (whichInfo & kFSVolInfoDriveInfo) {
-			info->driveNumber = 0;
+			info->driveNumber = (UInt16)volRef;
 			info->driverRefNum = 0;
 		}
 	}
@@ -502,7 +570,7 @@ FSGetVolumeInfo(FSIORefNum volume, unsigned long volumeIndex,
 		volume_name_for(&fs, volumeName);
 
 	if (rootDirectory != NULL)
-		ref_set_path(rootDirectory, "/");
+		ref_set_path(rootDirectory, fs.f_mntonname[0] ? fs.f_mntonname : "/");
 
 	return (noErr);
 }
@@ -539,13 +607,25 @@ OSStatus
 FSResolveAlias(const FSRef *fromFile, Boolean resolveAliasChains,
     FSRef *target, Boolean *wasAliased)
 {
-	struct stat st;
+	struct stat lst, st;
+	const char *path;
 
-	(void)resolveAliasChains;
 	if (fromFile == NULL || target == NULL)
 		return (paramErr);
-	if (stat(ref_path(fromFile), &st) != 0)
+	path = ref_path(fromFile);
+	if (path[0] == '\0' || lstat(path, &lst) != 0)
 		return (fnfErr);
+	if (stat(path, &st) != 0)
+		return (fnfErr);
+	if (resolveAliasChains && S_ISLNK(lst.st_mode)) {
+		char resolved[1024];
+		if (realpath(path, resolved) != NULL && strlen(resolved) < sizeof(target->opaque)) {
+			ref_set_path(target, resolved);
+			if (wasAliased != NULL)
+				*wasAliased = 1;
+			return (noErr);
+		}
+	}
 	*target = *fromFile;
 	if (wasAliased != NULL)
 		*wasAliased = 0;

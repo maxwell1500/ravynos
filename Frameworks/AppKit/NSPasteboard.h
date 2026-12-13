@@ -76,7 +76,7 @@ APPKIT_EXPORT NSString *const NSRulerPboard;
 /* Internal: used by NSDisplay to hand out named pasteboards. */
 - (id)_initWithName:(NSString *)name;
 
-- (int)changeCount;
+- (NSInteger)changeCount;
 
 - (NSArray *)types;
 - (NSString *)availableTypeFromArray:(NSArray *)types;
@@ -85,8 +85,8 @@ APPKIT_EXPORT NSString *const NSRulerPboard;
 - (NSString *)stringForType:(NSString *)type;
 - propertyListForType:(NSString *)type;
 
-- (int)declareTypes:(NSArray *)types owner:(id)owner;
-- (int)addTypes:(NSArray *)types owner:(id)owner;
+- (NSInteger)declareTypes:(NSArray *)types owner:(id)owner;
+- (NSInteger)addTypes:(NSArray *)types owner:(id)owner;
 
 - (BOOL)setData:(NSData *)data forType:(NSString *)type;
 - (BOOL)setString:(NSString *)string forType:(NSString *)type;

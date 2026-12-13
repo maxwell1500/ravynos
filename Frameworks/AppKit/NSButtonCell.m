@@ -354,8 +354,8 @@ static const float kImageMargin = 2.;
    *interval=_periodicInterval;
 }
 
--(int)state {
-   return [self intValue];
+-(NSInteger)state {
+   return [self integerValue];
 }
 
 -(void)setTransparent:(BOOL)flag {
@@ -417,12 +417,12 @@ static const float kImageMargin = 2.;
    _keyEquivalentModifierMask=mask;
 }
 
--(void)setState:(int)value {
-   [self setIntValue:value];
+-(void)setState:(NSInteger)value {
+   [self setIntegerValue:value];
 }
 
 -(void)setNextState {
-   [self setIntValue:[self nextState]];
+   [self setIntegerValue:[self nextState]];
 }
 
 -(void)setObjectValue:(id <NSCopying>)value {

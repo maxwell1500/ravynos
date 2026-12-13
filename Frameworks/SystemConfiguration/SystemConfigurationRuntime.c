@@ -18,11 +18,19 @@
 #include "CFRuntime.h"
 #include <stdlib.h>
 #include <string.h>
+#include <stdio.h>
+#include <ctype.h>
 #include <unistd.h>
 #include <errno.h>
 #include <sys/socket.h>
+#include <sys/sysctl.h>
 #include <netdb.h>
 #include <netinet/in.h>
+#include <net/if.h>
+#include <net/if_dl.h>
+#include <net/route.h>
+#include <ifaddrs.h>
+#include <regex.h>
 #include <stdarg.h>
 #include <arpa/inet.h>
 #include <pthread.h>
@@ -136,6 +144,7 @@ struct __SCDynamicStore {
     CFRuntimeBase base;
     CFStringRef name;
     CFMutableDictionaryRef values;
+    CFMutableSetRef removedKeys;
     SCDynamicStoreCallBack callback;
     void *callbackInfo;
     pthread_mutex_t lock;
@@ -145,6 +154,7 @@ static void SCDynamicStoreFinalize(CFTypeRef cf) {
     struct __SCDynamicStore *store = (struct __SCDynamicStore *)cf;
     if (store->name) CFRelease(store->name);
     if (store->values) CFRelease(store->values);
+    if (store->removedKeys) CFRelease(store->removedKeys);
     pthread_mutex_destroy(&store->lock);
 }
 
@@ -186,6 +196,7 @@ SCDynamicStoreRef SCDynamicStoreCreate(CFAllocatorRef allocator, CFStringRef nam
     store->values = CFDictionaryCreateMutable(kCFAllocatorDefault, 0,
                                              &kCFTypeDictionaryKeyCallBacks,
                                              &kCFTypeDictionaryValueCallBacks);
+    store->removedKeys = CFSetCreateMutable(kCFAllocatorDefault, 0, &kCFTypeSetCallBacks);
     store->callback = callout;
     store->callbackInfo = context ? context->info : NULL;
     pthread_mutex_init(&store->lock, NULL);
@@ -222,21 +233,464 @@ void SCDynamicStoreSetNotificationKeys(SCDynamicStoreRef store, CFArrayRef keys,
     g_last_error = kSCStatusOK;
 }
 
+#define SC_ROUNDUP32(a) ((a) > 0 ? (1u + (((a) - 1u) | ((uint32_t)sizeof(uint32_t) - 1u))) : (uint32_t)sizeof(uint32_t))
+
+static void scQueryDefaultIPv4Route(char *outIfname, size_t ifSize,
+                                    char *outRouter, size_t routerSize) {
+    if (outIfname && ifSize > 0) outIfname[0] = '\0';
+    if (outRouter && routerSize > 0) outRouter[0] = '\0';
+
+    int mib[6] = { CTL_NET, PF_ROUTE, 0, AF_INET, NET_RT_DUMP, 0 };
+    size_t needed = 0;
+    if (sysctl(mib, 6, NULL, &needed, NULL, 0) != 0 || needed == 0) {
+        return;
+    }
+    char *buf = (char *)malloc(needed);
+    if (!buf) return;
+    if (sysctl(mib, 6, buf, &needed, NULL, 0) != 0) {
+        free(buf);
+        return;
+    }
+
+    char *lim = buf + needed;
+    for (char *next = buf; next < lim; ) {
+        struct rt_msghdr *rtm = (struct rt_msghdr *)next;
+        if (rtm->rtm_msglen < sizeof(struct rt_msghdr) || next + rtm->rtm_msglen > lim) {
+            break;
+        }
+        next += rtm->rtm_msglen;
+
+        if ((rtm->rtm_flags & RTF_UP) == 0) continue;
+        if ((rtm->rtm_addrs & (RTA_DST | RTA_GATEWAY)) != (RTA_DST | RTA_GATEWAY)) continue;
+
+        struct sockaddr *addrs[RTAX_MAX];
+        memset(addrs, 0, sizeof(addrs));
+        char *cp = (char *)(rtm + 1);
+        char *rlim = (char *)rtm + rtm->rtm_msglen;
+        for (int i = 0; i < RTAX_MAX && cp < rlim; i++) {
+            if (rtm->rtm_addrs & (1 << i)) {
+                struct sockaddr *sa = (struct sockaddr *)cp;
+                if (cp + sizeof(struct sockaddr) > rlim && sa->sa_len == 0) break;
+                uint32_t step = SC_ROUNDUP32(sa->sa_len);
+                if (cp + step > rlim) break;
+                addrs[i] = sa;
+                cp += step;
+            }
+        }
+
+        struct sockaddr *dst = addrs[RTAX_DST];
+        struct sockaddr *gw = addrs[RTAX_GATEWAY];
+        struct sockaddr *mask = addrs[RTAX_NETMASK];
+        if (!dst || dst->sa_family != AF_INET) continue;
+        const struct sockaddr_in *dst4 = (const struct sockaddr_in *)dst;
+        if (dst4->sin_addr.s_addr != INADDR_ANY) continue;
+        if (mask && mask->sa_family == AF_INET) {
+            const struct sockaddr_in *mask4 = (const struct sockaddr_in *)mask;
+            if (mask4->sin_addr.s_addr != INADDR_ANY) continue;
+        }
+
+        if (gw && gw->sa_family == AF_INET && outRouter && routerSize > 0) {
+            const struct sockaddr_in *gw4 = (const struct sockaddr_in *)gw;
+            if (gw4->sin_addr.s_addr != INADDR_ANY) {
+                inet_ntop(AF_INET, &gw4->sin_addr, outRouter, (socklen_t)routerSize);
+            }
+        }
+        if (outIfname && ifSize > 0) {
+            if (rtm->rtm_index != 0) {
+                char tmp[IF_NAMESIZE];
+                if (if_indextoname(rtm->rtm_index, tmp) != NULL) {
+                    snprintf(outIfname, ifSize, "%s", tmp);
+                }
+            }
+            if (outIfname[0] == '\0' && addrs[RTAX_IFP] &&
+                addrs[RTAX_IFP]->sa_family == AF_LINK) {
+                const struct sockaddr_dl *sdl = (const struct sockaddr_dl *)addrs[RTAX_IFP];
+                if (sdl->sdl_nlen > 0 && sdl->sdl_nlen < ifSize) {
+                    memcpy(outIfname, sdl->sdl_data, sdl->sdl_nlen);
+                    outIfname[sdl->sdl_nlen] = '\0';
+                }
+            }
+        }
+        if ((outRouter && outRouter[0] != '\0') || (outIfname && outIfname[0] != '\0')) {
+            break;
+        }
+    }
+    free(buf);
+}
+
+static void scAppendUniqueCFString(CFMutableArrayRef arr, CFStringRef str) {
+    if (!arr || !str) return;
+    CFIndex n = CFArrayGetCount(arr);
+    for (CFIndex i = 0; i < n; i++) {
+        if (CFEqual(CFArrayGetValueAtIndex(arr, i), str)) return;
+    }
+    CFArrayAppendValue(arr, str);
+}
+
+static void scPopulateLiveInterfaces(CFMutableDictionaryRef snapshot,
+                                     const char *primaryIf, const char *routerIp,
+                                     char *fallbackIf, size_t fallbackSize) {
+    if (fallbackIf && fallbackSize > 0) fallbackIf[0] = '\0';
+
+    struct ifaddrs *ifap = NULL;
+    if (getifaddrs(&ifap) != 0 || !ifap) return;
+
+    CFMutableArrayRef ifNames = CFArrayCreateMutable(kCFAllocatorDefault, 0, &kCFTypeArrayCallBacks);
+    CFMutableDictionaryRef ifDicts = CFDictionaryCreateMutable(kCFAllocatorDefault, 0,
+                                                             &kCFTypeDictionaryKeyCallBacks,
+                                                             &kCFTypeDictionaryValueCallBacks);
+    char runningFallback[IF_NAMESIZE] = {0};
+
+    for (struct ifaddrs *ifa = ifap; ifa != NULL; ifa = ifa->ifa_next) {
+        if (!ifa->ifa_name || !ifa->ifa_name[0]) continue;
+        CFStringRef ifName = CFStringCreateWithCString(kCFAllocatorDefault, ifa->ifa_name,
+                                                       kCFStringEncodingUTF8);
+        if (!ifName) continue;
+        scAppendUniqueCFString(ifNames, ifName);
+
+        if (ifa->ifa_addr && ifa->ifa_addr->sa_family == AF_INET) {
+            const struct sockaddr_in *sin = (const struct sockaddr_in *)ifa->ifa_addr;
+            char addrBuf[INET_ADDRSTRLEN] = {0};
+            if (inet_ntop(AF_INET, &sin->sin_addr, addrBuf, sizeof(addrBuf)) != NULL) {
+                if (!(ifa->ifa_flags & IFF_LOOPBACK) && (ifa->ifa_flags & IFF_UP)) {
+                    if ((ifa->ifa_flags & IFF_RUNNING) && runningFallback[0] == '\0') {
+                        snprintf(runningFallback, sizeof(runningFallback), "%s", ifa->ifa_name);
+                    }
+                    if (fallbackIf && fallbackSize > 0 && fallbackIf[0] == '\0') {
+                        snprintf(fallbackIf, fallbackSize, "%s", ifa->ifa_name);
+                    }
+                }
+
+                CFMutableDictionaryRef ipv4 = (CFMutableDictionaryRef)CFDictionaryGetValue(ifDicts, ifName);
+                if (!ipv4) {
+                    ipv4 = CFDictionaryCreateMutable(kCFAllocatorDefault, 0,
+                                                     &kCFTypeDictionaryKeyCallBacks,
+                                                     &kCFTypeDictionaryValueCallBacks);
+                    CFMutableArrayRef addrs = CFArrayCreateMutable(kCFAllocatorDefault, 0,
+                                                                   &kCFTypeArrayCallBacks);
+                    CFMutableArrayRef masks = CFArrayCreateMutable(kCFAllocatorDefault, 0,
+                                                                   &kCFTypeArrayCallBacks);
+                    CFMutableArrayRef bcasts = CFArrayCreateMutable(kCFAllocatorDefault, 0,
+                                                                    &kCFTypeArrayCallBacks);
+                    if (ipv4 && addrs && masks && bcasts) {
+                        CFDictionarySetValue(ipv4, CFSTR("Addresses"), addrs);
+                        CFDictionarySetValue(ipv4, CFSTR("SubnetMasks"), masks);
+                        CFDictionarySetValue(ipv4, CFSTR("BroadcastAddresses"), bcasts);
+                        CFDictionarySetValue(ifDicts, ifName, ipv4);
+                    }
+                    if (addrs) CFRelease(addrs);
+                    if (masks) CFRelease(masks);
+                    if (bcasts) CFRelease(bcasts);
+                    if (ipv4) CFRelease(ipv4);
+                    ipv4 = (CFMutableDictionaryRef)CFDictionaryGetValue(ifDicts, ifName);
+                }
+                if (ipv4) {
+                    CFMutableArrayRef addrs = (CFMutableArrayRef)CFDictionaryGetValue(ipv4, CFSTR("Addresses"));
+                    CFMutableArrayRef masks = (CFMutableArrayRef)CFDictionaryGetValue(ipv4, CFSTR("SubnetMasks"));
+                    CFMutableArrayRef bcasts = (CFMutableArrayRef)CFDictionaryGetValue(ipv4, CFSTR("BroadcastAddresses"));
+
+                    CFStringRef addrStr = CFStringCreateWithCString(kCFAllocatorDefault, addrBuf,
+                                                                    kCFStringEncodingUTF8);
+                    if (addrStr && addrs) CFArrayAppendValue(addrs, addrStr);
+                    if (addrStr) CFRelease(addrStr);
+
+                    char maskBuf[INET_ADDRSTRLEN] = "255.255.255.0";
+                    if (ifa->ifa_netmask && ifa->ifa_netmask->sa_family == AF_INET) {
+                        const struct sockaddr_in *msin = (const struct sockaddr_in *)ifa->ifa_netmask;
+                        inet_ntop(AF_INET, &msin->sin_addr, maskBuf, sizeof(maskBuf));
+                    }
+                    CFStringRef maskStr = CFStringCreateWithCString(kCFAllocatorDefault, maskBuf,
+                                                                    kCFStringEncodingUTF8);
+                    if (maskStr && masks) CFArrayAppendValue(masks, maskStr);
+                    if (maskStr) CFRelease(maskStr);
+
+                    if ((ifa->ifa_flags & IFF_BROADCAST) && ifa->ifa_broadaddr &&
+                        ifa->ifa_broadaddr->sa_family == AF_INET) {
+                        const struct sockaddr_in *bsin = (const struct sockaddr_in *)ifa->ifa_broadaddr;
+                        char bcastBuf[INET_ADDRSTRLEN] = {0};
+                        if (inet_ntop(AF_INET, &bsin->sin_addr, bcastBuf, sizeof(bcastBuf)) != NULL) {
+                            CFStringRef bStr = CFStringCreateWithCString(kCFAllocatorDefault, bcastBuf,
+                                                                         kCFStringEncodingUTF8);
+                            if (bStr && bcasts) CFArrayAppendValue(bcasts, bStr);
+                            if (bStr) CFRelease(bStr);
+                        }
+                    }
+                }
+            }
+        }
+        CFRelease(ifName);
+    }
+
+    if (runningFallback[0] != '\0' && fallbackIf && fallbackSize > 0) {
+        snprintf(fallbackIf, fallbackSize, "%s", runningFallback);
+    }
+
+    if (ifNames && CFArrayGetCount(ifNames) > 0) {
+        CFMutableDictionaryRef ifaceRoot = CFDictionaryCreateMutable(kCFAllocatorDefault, 0,
+                                                                      &kCFTypeDictionaryKeyCallBacks,
+                                                                      &kCFTypeDictionaryValueCallBacks);
+        if (ifaceRoot) {
+            CFDictionarySetValue(ifaceRoot, CFSTR("Interfaces"), ifNames);
+            CFDictionarySetValue(snapshot, CFSTR("State:/Network/Interface"), ifaceRoot);
+            CFRelease(ifaceRoot);
+        }
+    }
+
+    CFIndex nIfs = CFDictionaryGetCount(ifDicts);
+    if (nIfs > 0) {
+        const void **keys = (const void **)calloc((size_t)nIfs, sizeof(void *));
+        const void **vals = (const void **)calloc((size_t)nIfs, sizeof(void *));
+        if (keys && vals) {
+            CFDictionaryGetKeysAndValues(ifDicts, keys, vals);
+            for (CFIndex i = 0; i < nIfs; i++) {
+                CFStringRef ifName = (CFStringRef)keys[i];
+                CFMutableDictionaryRef ipv4 = (CFMutableDictionaryRef)vals[i];
+                CFMutableArrayRef bcasts = (CFMutableArrayRef)CFDictionaryGetValue(ipv4, CFSTR("BroadcastAddresses"));
+                if (bcasts && CFArrayGetCount(bcasts) == 0) {
+                    CFDictionaryRemoveValue(ipv4, CFSTR("BroadcastAddresses"));
+                }
+                if (primaryIf && primaryIf[0] && routerIp && routerIp[0]) {
+                    char ifBuf[IF_NAMESIZE];
+                    if (CFStringGetCString(ifName, ifBuf, sizeof(ifBuf), kCFStringEncodingUTF8) &&
+                        strcmp(ifBuf, primaryIf) == 0) {
+                        CFStringRef rStr = CFStringCreateWithCString(kCFAllocatorDefault, routerIp,
+                                                                     kCFStringEncodingUTF8);
+                        if (rStr) {
+                            CFDictionarySetValue(ipv4, CFSTR("Router"), rStr);
+                            CFRelease(rStr);
+                        }
+                    }
+                }
+                CFStringRef fullKey = CFStringCreateWithFormat(kCFAllocatorDefault, NULL,
+                                                               CFSTR("State:/Network/Interface/%@/IPv4"),
+                                                               ifName);
+                if (fullKey) {
+                    CFDictionarySetValue(snapshot, fullKey, ipv4);
+                    CFRelease(fullKey);
+                }
+            }
+        }
+        free(keys);
+        free(vals);
+    }
+
+    if (ifNames) CFRelease(ifNames);
+    if (ifDicts) CFRelease(ifDicts);
+    freeifaddrs(ifap);
+}
+
+static void scPopulateLiveDNS(CFMutableDictionaryRef snapshot) {
+    FILE *fp = fopen("/etc/resolv.conf", "r");
+    if (!fp) return;
+
+    CFMutableArrayRef servers = CFArrayCreateMutable(kCFAllocatorDefault, 0, &kCFTypeArrayCallBacks);
+    CFMutableArrayRef searches = CFArrayCreateMutable(kCFAllocatorDefault, 0, &kCFTypeArrayCallBacks);
+    CFStringRef domainName = NULL;
+
+    char line[512];
+    while (fgets(line, sizeof(line), fp) != NULL) {
+        char *p = line;
+        while (*p && isspace((unsigned char)*p)) p++;
+        if (*p == '\0' || *p == '#' || *p == ';') continue;
+
+        char *hash = strpbrk(p, "#;\r\n");
+        if (hash) *hash = '\0';
+
+        char *tok = strtok(p, " \t");
+        if (!tok) continue;
+        if (strcmp(tok, "nameserver") == 0) {
+            char *ip = strtok(NULL, " \t");
+            if (ip && *ip && servers) {
+                CFStringRef s = CFStringCreateWithCString(kCFAllocatorDefault, ip,
+                                                          kCFStringEncodingUTF8);
+                if (s) {
+                    scAppendUniqueCFString(servers, s);
+                    CFRelease(s);
+                }
+            }
+        } else if (strcmp(tok, "domain") == 0) {
+            char *dom = strtok(NULL, " \t");
+            if (dom && *dom) {
+                if (domainName) CFRelease(domainName);
+                domainName = CFStringCreateWithCString(kCFAllocatorDefault, dom,
+                                                       kCFStringEncodingUTF8);
+            }
+        } else if (strcmp(tok, "search") == 0) {
+            char *dom;
+            while ((dom = strtok(NULL, " \t")) != NULL) {
+                if (*dom && searches) {
+                    CFStringRef s = CFStringCreateWithCString(kCFAllocatorDefault, dom,
+                                                              kCFStringEncodingUTF8);
+                    if (s) {
+                        scAppendUniqueCFString(searches, s);
+                        CFRelease(s);
+                    }
+                }
+            }
+        }
+    }
+    fclose(fp);
+
+    if (searches && CFArrayGetCount(searches) == 0 && domainName) {
+        CFArrayAppendValue(searches, domainName);
+    }
+
+    if ((servers && CFArrayGetCount(servers) > 0) ||
+        domainName != NULL ||
+        (searches && CFArrayGetCount(searches) > 0)) {
+        CFMutableDictionaryRef dns = CFDictionaryCreateMutable(kCFAllocatorDefault, 0,
+                                                               &kCFTypeDictionaryKeyCallBacks,
+                                                               &kCFTypeDictionaryValueCallBacks);
+        if (dns) {
+            if (servers && CFArrayGetCount(servers) > 0) {
+                CFDictionarySetValue(dns, CFSTR("ServerAddresses"), servers);
+            }
+            if (domainName) {
+                CFDictionarySetValue(dns, CFSTR("DomainName"), domainName);
+            }
+            if (searches && CFArrayGetCount(searches) > 0) {
+                CFDictionarySetValue(dns, CFSTR("SearchDomains"), searches);
+            }
+            CFDictionarySetValue(snapshot, CFSTR("State:/Network/Global/DNS"), dns);
+            CFRelease(dns);
+        }
+    }
+
+    if (servers) CFRelease(servers);
+    if (searches) CFRelease(searches);
+    if (domainName) CFRelease(domainName);
+}
+
+static CFMutableDictionaryRef scBuildLiveNetworkSnapshot(void) {
+    CFMutableDictionaryRef snapshot = CFDictionaryCreateMutable(kCFAllocatorDefault, 0,
+                                                                &kCFTypeDictionaryKeyCallBacks,
+                                                                &kCFTypeDictionaryValueCallBacks);
+    if (!snapshot) return NULL;
+
+    char primaryIf[IF_NAMESIZE] = {0};
+    char routerIp[INET_ADDRSTRLEN] = {0};
+    char fallbackIf[IF_NAMESIZE] = {0};
+
+    scQueryDefaultIPv4Route(primaryIf, sizeof(primaryIf), routerIp, sizeof(routerIp));
+    scPopulateLiveInterfaces(snapshot, primaryIf, routerIp, fallbackIf, sizeof(fallbackIf));
+
+    const char *effectiveIf = primaryIf[0] ? primaryIf : fallbackIf;
+    if (effectiveIf[0] != '\0' || routerIp[0] != '\0') {
+        CFMutableDictionaryRef globalIPv4 = CFDictionaryCreateMutable(kCFAllocatorDefault, 0,
+                                                                      &kCFTypeDictionaryKeyCallBacks,
+                                                                      &kCFTypeDictionaryValueCallBacks);
+        if (globalIPv4) {
+            if (effectiveIf[0] != '\0') {
+                CFStringRef ifStr = CFStringCreateWithCString(kCFAllocatorDefault, effectiveIf,
+                                                              kCFStringEncodingUTF8);
+                if (ifStr) {
+                    CFDictionarySetValue(globalIPv4, CFSTR("PrimaryInterface"), ifStr);
+                    CFRelease(ifStr);
+                }
+                CFDictionarySetValue(globalIPv4, CFSTR("PrimaryService"), CFSTR("primary"));
+            }
+            if (routerIp[0] != '\0') {
+                CFStringRef rStr = CFStringCreateWithCString(kCFAllocatorDefault, routerIp,
+                                                             kCFStringEncodingUTF8);
+                if (rStr) {
+                    CFDictionarySetValue(globalIPv4, CFSTR("Router"), rStr);
+                    CFRelease(rStr);
+                }
+            }
+            CFDictionarySetValue(snapshot, CFSTR("State:/Network/Global/IPv4"), globalIPv4);
+            CFRelease(globalIPv4);
+        }
+    }
+
+    scPopulateLiveDNS(snapshot);
+    return snapshot;
+}
+
+static CFMutableDictionaryRef scBuildMergedStore(struct __SCDynamicStore *store) {
+    CFMutableDictionaryRef merged = scBuildLiveNetworkSnapshot();
+    if (!merged) {
+        merged = CFDictionaryCreateMutable(kCFAllocatorDefault, 0,
+                                           &kCFTypeDictionaryKeyCallBacks,
+                                           &kCFTypeDictionaryValueCallBacks);
+    }
+    if (!merged) return NULL;
+
+    pthread_mutex_lock(&store->lock);
+    if (store->removedKeys) {
+        CFIndex rcount = CFSetGetCount(store->removedKeys);
+        if (rcount > 0) {
+            const void **rkeys = (const void **)calloc((size_t)rcount, sizeof(void *));
+            if (rkeys) {
+                CFSetGetValues(store->removedKeys, rkeys);
+                for (CFIndex i = 0; i < rcount; i++) {
+                    CFDictionaryRemoveValue(merged, rkeys[i]);
+                }
+            }
+            free(rkeys);
+        }
+    }
+    CFIndex vcount = CFDictionaryGetCount(store->values);
+    if (vcount > 0) {
+        const void **vkeys = (const void **)calloc((size_t)vcount, sizeof(void *));
+        const void **vvals = (const void **)calloc((size_t)vcount, sizeof(void *));
+        if (vkeys && vvals) {
+            CFDictionaryGetKeysAndValues(store->values, vkeys, vvals);
+            for (CFIndex i = 0; i < vcount; i++) {
+                CFDictionarySetValue(merged, vkeys[i], vvals[i]);
+            }
+        }
+        free(vkeys);
+        free(vvals);
+    }
+    pthread_mutex_unlock(&store->lock);
+    return merged;
+}
+
+static Boolean scPatternMatchesKey(CFStringRef key, CFStringRef pattern) {
+    if (pattern == NULL) return true;
+    char keyBuf[1024];
+    char patBuf[1024];
+    if (!CFStringGetCString(key, keyBuf, sizeof(keyBuf), kCFStringEncodingUTF8) ||
+        !CFStringGetCString(pattern, patBuf, sizeof(patBuf), kCFStringEncodingUTF8)) {
+        CFRange range = CFStringFind(key, pattern, 0);
+        return range.location != kCFNotFound;
+    }
+
+    regex_t re;
+    if (regcomp(&re, patBuf, REG_EXTENDED | REG_NOSUB) == 0) {
+        int rc = regexec(&re, keyBuf, 0, NULL, 0);
+        regfree(&re);
+        return rc == 0;
+    }
+    CFRange range = CFStringFind(key, pattern, 0);
+    return range.location != kCFNotFound;
+}
+
 CFPropertyListRef SCDynamicStoreCopyValue(SCDynamicStoreRef store, CFStringRef key) {
     if (store == NULL || key == NULL) {
         g_last_error = kSCStatusInvalidArgument;
         return NULL;
     }
-    pthread_mutex_lock(&store->lock);
-    CFPropertyListRef value = CFDictionaryGetValue(store->values, key);
+    struct __SCDynamicStore *s = (struct __SCDynamicStore *)store;
+    pthread_mutex_lock(&s->lock);
+    Boolean removed = s->removedKeys && CFSetContainsValue(s->removedKeys, key);
+    CFPropertyListRef value = removed ? NULL : CFDictionaryGetValue(s->values, key);
     if (value) CFRetain(value);
-    pthread_mutex_unlock(&store->lock);
+    pthread_mutex_unlock(&s->lock);
+
+    if (value == NULL && !removed) {
+        CFMutableDictionaryRef live = scBuildLiveNetworkSnapshot();
+        if (live) {
+            value = CFDictionaryGetValue(live, key);
+            if (value) CFRetain(value);
+            CFRelease(live);
+        }
+    }
     g_last_error = value ? kSCStatusOK : kSCStatusNoKey;
     return value;
 }
 
 CFDictionaryRef SCDynamicStoreCopyMultiple(SCDynamicStoreRef store, CFArrayRef keys, CFArrayRef patterns) {
-    (void)patterns;
     if (store == NULL) {
         g_last_error = kSCStatusInvalidArgument;
         return NULL;
@@ -244,16 +698,46 @@ CFDictionaryRef SCDynamicStoreCopyMultiple(SCDynamicStoreRef store, CFArrayRef k
     CFMutableDictionaryRef result = CFDictionaryCreateMutable(kCFAllocatorDefault, 0,
                                                              &kCFTypeDictionaryKeyCallBacks,
                                                              &kCFTypeDictionaryValueCallBacks);
+    CFMutableDictionaryRef merged = scBuildMergedStore((struct __SCDynamicStore *)store);
+    if (!result || !merged) {
+        if (merged) CFRelease(merged);
+        g_last_error = kSCStatusFailed;
+        return result;
+    }
+
     if (keys) {
         CFIndex count = CFArrayGetCount(keys);
-        pthread_mutex_lock(&store->lock);
         for (CFIndex i = 0; i < count; i++) {
             CFStringRef key = (CFStringRef)CFArrayGetValueAtIndex(keys, i);
-            CFPropertyListRef value = key ? CFDictionaryGetValue(store->values, key) : NULL;
+            CFPropertyListRef value = key ? CFDictionaryGetValue(merged, key) : NULL;
             if (value) CFDictionarySetValue(result, key, value);
         }
-        pthread_mutex_unlock(&store->lock);
     }
+    if (patterns && CFArrayGetCount(patterns) > 0) {
+        CFIndex mcount = CFDictionaryGetCount(merged);
+        if (mcount > 0) {
+            const void **mkeys = (const void **)calloc((size_t)mcount, sizeof(void *));
+            const void **mvals = (const void **)calloc((size_t)mcount, sizeof(void *));
+            if (mkeys && mvals) {
+                CFDictionaryGetKeysAndValues(merged, mkeys, mvals);
+                CFIndex pcount = CFArrayGetCount(patterns);
+                for (CFIndex i = 0; i < mcount; i++) {
+                    CFStringRef k = (CFStringRef)mkeys[i];
+                    for (CFIndex p = 0; p < pcount; p++) {
+                        CFStringRef pat = (CFStringRef)CFArrayGetValueAtIndex(patterns, p);
+                        if (pat && scPatternMatchesKey(k, pat)) {
+                            CFDictionarySetValue(result, k, mvals[i]);
+                            break;
+                        }
+                    }
+                }
+            }
+            free(mkeys);
+            free(mvals);
+        }
+    }
+
+    CFRelease(merged);
     g_last_error = kSCStatusOK;
     return result;
 }
@@ -264,22 +748,28 @@ CFArrayRef SCDynamicStoreCopyKeyList(SCDynamicStoreRef store, CFStringRef patter
         return NULL;
     }
     CFMutableArrayRef result = CFArrayCreateMutable(kCFAllocatorDefault, 0, &kCFTypeArrayCallBacks);
-    pthread_mutex_lock(&store->lock);
-    CFIndex count = CFDictionaryGetCount(store->values);
-    const void **keys = (const void **)calloc((size_t)count, sizeof(void *));
-    if (keys) {
-        CFDictionaryGetKeysAndValues(store->values, keys, NULL);
-        for (CFIndex i = 0; i < count; i++) {
-            if (pattern == NULL) {
-                CFArrayAppendValue(result, keys[i]);
-            } else {
-                CFRange range = CFStringFind((CFStringRef)keys[i], pattern, 0);
-                if (range.location != kCFNotFound) CFArrayAppendValue(result, keys[i]);
+    CFMutableDictionaryRef merged = scBuildMergedStore((struct __SCDynamicStore *)store);
+    if (!result || !merged) {
+        if (merged) CFRelease(merged);
+        g_last_error = kSCStatusFailed;
+        return result;
+    }
+
+    CFIndex count = CFDictionaryGetCount(merged);
+    if (count > 0) {
+        const void **keys = (const void **)calloc((size_t)count, sizeof(void *));
+        if (keys) {
+            CFDictionaryGetKeysAndValues(merged, keys, NULL);
+            for (CFIndex i = 0; i < count; i++) {
+                if (scPatternMatchesKey((CFStringRef)keys[i], pattern)) {
+                    CFArrayAppendValue(result, keys[i]);
+                }
             }
         }
+        free(keys);
     }
-    free(keys);
-    pthread_mutex_unlock(&store->lock);
+
+    CFRelease(merged);
     g_last_error = kSCStatusOK;
     return result;
 }
@@ -289,15 +779,19 @@ static Boolean storeWrite(SCDynamicStoreRef store, CFStringRef key, CFPropertyLi
         g_last_error = kSCStatusInvalidArgument;
         return false;
     }
-    pthread_mutex_lock(&store->lock);
-    Boolean exists = CFDictionaryContainsKey(store->values, key) ? true : false;
-    if (mustNotExist && exists) {
-        pthread_mutex_unlock(&store->lock);
-        g_last_error = kSCStatusKeyExists;
-        return false;
+    struct __SCDynamicStore *s = (struct __SCDynamicStore *)store;
+    if (mustNotExist) {
+        CFPropertyListRef existing = SCDynamicStoreCopyValue(store, key);
+        if (existing != NULL) {
+            CFRelease(existing);
+            g_last_error = kSCStatusKeyExists;
+            return false;
+        }
     }
-    CFDictionarySetValue(store->values, key, value);
-    pthread_mutex_unlock(&store->lock);
+    pthread_mutex_lock(&s->lock);
+    if (s->removedKeys) CFSetRemoveValue(s->removedKeys, key);
+    CFDictionarySetValue(s->values, key, value);
+    pthread_mutex_unlock(&s->lock);
     g_last_error = kSCStatusOK;
     return true;
 }
@@ -319,10 +813,21 @@ Boolean SCDynamicStoreRemoveValue(SCDynamicStoreRef store, CFStringRef key) {
         g_last_error = kSCStatusInvalidArgument;
         return false;
     }
-    pthread_mutex_lock(&store->lock);
-    Boolean existed = CFDictionaryContainsKey(store->values, key) ? true : false;
-    if (existed) CFDictionaryRemoveValue(store->values, key);
-    pthread_mutex_unlock(&store->lock);
+    struct __SCDynamicStore *s = (struct __SCDynamicStore *)store;
+    Boolean existedInLive = false;
+    CFMutableDictionaryRef live = scBuildLiveNetworkSnapshot();
+    if (live) {
+        existedInLive = CFDictionaryContainsKey(live, key) ? true : false;
+        CFRelease(live);
+    }
+
+    pthread_mutex_lock(&s->lock);
+    Boolean wasRemoved = s->removedKeys && CFSetContainsValue(s->removedKeys, key);
+    Boolean existedInStore = CFDictionaryContainsKey(s->values, key) ? true : false;
+    Boolean existed = existedInStore || (existedInLive && !wasRemoved);
+    if (existedInStore) CFDictionaryRemoveValue(s->values, key);
+    if (existed && s->removedKeys) CFSetAddValue(s->removedKeys, key);
+    pthread_mutex_unlock(&s->lock);
     g_last_error = existed ? kSCStatusOK : kSCStatusNoKey;
     return existed;
 }
@@ -364,7 +869,13 @@ CFStringRef SCDynamicStoreCopyConsoleUser(SCDynamicStoreRef store, uid_t *uid, g
 }
 
 CFDictionaryRef SCDynamicStoreCopyProxies(SCDynamicStoreRef store) {
-    (void)store;
+    if (store) {
+        CFPropertyListRef proxies = SCDynamicStoreCopyValue(store, CFSTR("State:/Network/Global/Proxies"));
+        if (proxies && CFGetTypeID(proxies) == CFDictionaryGetTypeID()) {
+            return (CFDictionaryRef)proxies;
+        }
+        if (proxies) CFRelease(proxies);
+    }
     /* An empty dictionary is the documented "no proxies configured" answer. */
     return CFDictionaryCreate(kCFAllocatorDefault, NULL, NULL, 0,
                               &kCFTypeDictionaryKeyCallBacks, &kCFTypeDictionaryValueCallBacks);
@@ -393,30 +904,40 @@ CFStringRef SCDynamicStoreKeyCreate(CFAllocatorRef allocator, CFStringRef fmt, .
 CFStringRef SCDynamicStoreKeyCreateNetworkGlobalEntity(CFAllocatorRef allocator, CFStringRef domain,
                                                       CFStringRef entity) {
     return CFStringCreateWithFormat(allocator ? allocator : kCFAllocatorDefault, NULL,
-                                    CFSTR("%@%@/%@"), domain ? domain : CFSTR("State:"),
-                                    CFSTR("Network"), entity ? entity : CFSTR("Global"));
+                                    CFSTR("%@/%@/%@/%@"), domain ? domain : CFSTR("State:"),
+                                    CFSTR("Network"), CFSTR("Global"), entity ? entity : CFSTR(""));
 }
 
 CFStringRef SCDynamicStoreKeyCreateNetworkInterface(CFAllocatorRef allocator, CFStringRef domain) {
     return CFStringCreateWithFormat(allocator ? allocator : kCFAllocatorDefault, NULL,
-                                    CFSTR("%@%@/%@"), domain ? domain : CFSTR("State:"),
+                                    CFSTR("%@/%@/%@"), domain ? domain : CFSTR("State:"),
                                     CFSTR("Network"), CFSTR("Interface"));
 }
 
 CFStringRef SCDynamicStoreKeyCreateNetworkInterfaceEntity(CFAllocatorRef allocator, CFStringRef domain,
                                                          CFStringRef ifname, CFStringRef entity) {
-    return CFStringCreateWithFormat(allocator ? allocator : kCFAllocatorDefault, NULL,
-                                    CFSTR("%@%@/%@/%@"), domain ? domain : CFSTR("State:"),
-                                    CFSTR("Network"), CFSTR("Interface"),
-                                    entity ? entity : (ifname ? ifname : CFSTR("")));
+    CFAllocatorRef alloc = allocator ? allocator : kCFAllocatorDefault;
+    CFStringRef dom = domain ? domain : CFSTR("State:");
+    CFStringRef iface = ifname ? ifname : CFSTR("");
+    if (entity == NULL) {
+        return CFStringCreateWithFormat(alloc, NULL, CFSTR("%@/%@/%@/%@"),
+                                        dom, CFSTR("Network"), CFSTR("Interface"), iface);
+    }
+    return CFStringCreateWithFormat(alloc, NULL, CFSTR("%@/%@/%@/%@/%@"),
+                                    dom, CFSTR("Network"), CFSTR("Interface"), iface, entity);
 }
 
 CFStringRef SCDynamicStoreKeyCreateNetworkServiceEntity(CFAllocatorRef allocator, CFStringRef domain,
                                                        CFStringRef serviceID, CFStringRef entity) {
-    return CFStringCreateWithFormat(allocator ? allocator : kCFAllocatorDefault, NULL,
-                                    CFSTR("%@%@/%@/%@"), domain ? domain : CFSTR("State:"),
-                                    CFSTR("Network"), CFSTR("Service"),
-                                    entity ? entity : (serviceID ? serviceID : CFSTR("")));
+    CFAllocatorRef alloc = allocator ? allocator : kCFAllocatorDefault;
+    CFStringRef dom = domain ? domain : CFSTR("State:");
+    CFStringRef svc = serviceID ? serviceID : CFSTR("");
+    if (entity == NULL) {
+        return CFStringCreateWithFormat(alloc, NULL, CFSTR("%@/%@/%@/%@"),
+                                        dom, CFSTR("Network"), CFSTR("Service"), svc);
+    }
+    return CFStringCreateWithFormat(alloc, NULL, CFSTR("%@/%@/%@/%@/%@"),
+                                    dom, CFSTR("Network"), CFSTR("Service"), svc, entity);
 }
 
 CFStringRef SCDynamicStoreKeyCreateComputerName(CFAllocatorRef allocator) {

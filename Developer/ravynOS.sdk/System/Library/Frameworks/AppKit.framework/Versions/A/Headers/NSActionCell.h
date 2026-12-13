@@ -17,10 +17,10 @@ THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR IMPLI
 
 - target;
 - (SEL)action;
-- (int)tag;
+- (NSInteger)tag;
 
 - (void)setTarget:target;
 - (void)setAction:(SEL)action;
-- (void)setTag:(int)tag;
+- (void)setTag:(NSInteger)tag;
 
 @end

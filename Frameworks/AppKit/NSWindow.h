@@ -402,7 +402,7 @@ APPKIT_EXPORT NSString *const NSWindowDidEndLiveResizeNotification;
 - (NSArray *)drawers;
 
 - (int)windowNumber;
-- (int)gState;
+- (NSInteger)gState;
 - (NSScreen *)screen;
 - (NSScreen *)deepestScreen;
 - (CGFloat)backingScaleFactor;

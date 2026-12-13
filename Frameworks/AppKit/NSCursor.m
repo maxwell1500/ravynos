@@ -12,6 +12,7 @@ THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR IMPLI
 #import <Foundation/NSNull.h>
 #import <AppKit/NSRaise.h>
 #import <AppKit/NSGraphicsContext.h>
+#import <objc/runtime.h>
 #ifdef WINDOWS
 #import <windows.h>
 #import <AppKit/Win32Cursor.h>
@@ -158,6 +159,7 @@ void NSPlatformSetCursorImp(id object) {
 @implementation NSCursor
 
 static NSMutableArray *_cursorStack=nil;
+static const char _kNSCursorNameKey = 0;
 
 +(void)initialize {
    if(self==[NSCursor class]){
@@ -174,16 +176,77 @@ static NSMutableArray *_cursorStack=nil;
 }
 
 -initWithCoder:(NSCoder *)coder {
-   [self dealloc];
-   return [NSNull null];
+   if([coder allowsKeyedCoding]) {
+    NSString *name = [coder decodeObjectForKey:@"NSCursorName"];
+    if(name != nil) {
+     SEL sel = NSSelectorFromString(name);
+     if(sel != NULL && [[self class] respondsToSelector:sel]) {
+      NSCursor *named = [[self class] performSelector:sel];
+      if(named != nil) {
+       [self release];
+       return [named retain];
+      }
+     }
+     self = [self initWithName:name];
+     if(self != nil) {
+      _isSetOnMouseEntered = [coder decodeBoolForKey:@"NSIsSetOnMouseEntered"];
+      _isSetOnMouseExited = [coder decodeBoolForKey:@"NSIsSetOnMouseExited"];
+     }
+     return self;
+    }
+
+    NSImage *image = [coder decodeObjectForKey:@"NSImage"];
+    NSPoint hotSpot = [coder containsValueForKey:@"NSHotSpot"]
+        ? [coder decodePointForKey:@"NSHotSpot"]
+        : NSZeroPoint;
+    self = [self initWithImage:image hotSpot:hotSpot];
+    if(self != nil) {
+     _isSetOnMouseEntered = [coder decodeBoolForKey:@"NSIsSetOnMouseEntered"];
+     _isSetOnMouseExited = [coder decodeBoolForKey:@"NSIsSetOnMouseExited"];
+    }
+    return self;
+   }
+
+   NSImage *image = [coder decodeObject];
+   NSPoint hotSpot = [coder decodePoint];
+   BOOL onEnter = NO;
+   BOOL onExit = NO;
+   [coder decodeValueOfObjCType:@encode(BOOL) at:&onEnter];
+   [coder decodeValueOfObjCType:@encode(BOOL) at:&onExit];
+   self = [self initWithImage:image hotSpot:hotSpot];
+   if(self != nil) {
+    _isSetOnMouseEntered = onEnter;
+    _isSetOnMouseExited = onExit;
+   }
+   return self;
 }
 
 -(void)encodeWithCoder:(NSCoder *)coder {
-   NSUnimplementedMethod();
+   NSString *name = objc_getAssociatedObject(self, &_kNSCursorNameKey);
+
+   if([coder allowsKeyedCoding]) {
+    if(name != nil)
+     [coder encodeObject:name forKey:@"NSCursorName"];
+    if(_image != nil)
+     [coder encodeObject:_image forKey:@"NSImage"];
+    [coder encodePoint:_hotSpot forKey:@"NSHotSpot"];
+    [coder encodeBool:_isSetOnMouseEntered forKey:@"NSIsSetOnMouseEntered"];
+    [coder encodeBool:_isSetOnMouseExited forKey:@"NSIsSetOnMouseExited"];
+    return;
+   }
+
+   [coder encodeObject:_image];
+   [coder encodePoint:_hotSpot];
+   [coder encodeValueOfObjCType:@encode(BOOL) at:&_isSetOnMouseEntered];
+   [coder encodeValueOfObjCType:@encode(BOOL) at:&_isSetOnMouseExited];
 }
 
 -initWithName:(NSString *)name {
-   _platformCursor=NSPlatformCreateCursorImpWithName(name);
+   self=[super init];
+   if(self!=nil){
+    objc_setAssociatedObject(self, &_kNSCursorNameKey, name, OBJC_ASSOCIATION_COPY_NONATOMIC);
+    _platformCursor=NSPlatformCreateCursorImpWithName(name);
+   }
    return self;
 }
 
@@ -398,11 +461,15 @@ static NSMutableArray *_cursorStack=nil;
 }
 
 -(void)mouseEntered:(NSEvent *)event {
-   NSUnimplementedMethod();
+   (void)event;
+   if(_isSetOnMouseEntered)
+    [self set];
 }
 
 -(void)mouseExited:(NSEvent *)event {
-   NSUnimplementedMethod();
+   (void)event;
+   if(_isSetOnMouseExited)
+    [self set];
 }
 
 -(void)pop {

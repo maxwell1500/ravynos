@@ -64,6 +64,10 @@
 #import <AppKit/NSControl.h>
 #import <AppKit/NSOpenGLView.h>
 #import <AppKit/NSDocument.h>
+#import <AppKit/NSDockTile.h>
+#import <AppKit/NSFont.h>
+#import <AppKit/NSColorSpace.h>
+#import <AppKit/NSAttributedString.h>
 #import <WindowServer/message.h>
 #import <WindowServer/rpc.h>
 #import "O2Context_builtin_FT.h"
@@ -72,6 +76,8 @@
  * Declared here as CoreGraphics/CGDirectDisplay.m does, since rpc.h only
  * carries the RPC codes, not the transport function. */
 kern_return_t _windowServerRPC(void *data, size_t len, void *replyBuf, int *replyLen);
+void CGNativeBorderFrameWidthsForStyle(unsigned styleMask, CGFloat *top, CGFloat *left,
+                                       CGFloat *bottom, CGFloat *right);
 
 /* FreeBSD mmap hint flags the ravynOS sys/mman.h does not define. Both are
  * hints only, so 0 is the correct no-op value (see BSD/usr.bin/
@@ -113,11 +119,34 @@ const float WSWindowEdgePad = 2;
 -(void)layoutFrameSizeWithWidth:(CGFloat)width;
 @end
 
+@interface NSDockTile (NSWindow_private)
+- (id)initWithOwner:(id)owner;
+@end
+
 @interface NSWindow ()
 
 - (NSRect) zoomedFrame;
 
 @end
+
+static const char _kNSWindowRepresentedURLKey = 0;
+static const char _kNSWindowMovableKey = 0;
+static const char _kNSWindowDockTileKey = 0;
+static const char _kNSWindowPreventsTerminationKey = 0;
+static const char _kNSWindowPreferredBackingLocationKey = 0;
+static const char _kNSWindowAllowsConcurrentViewDrawingKey = 0;
+static const char _kNSWindowCanBecomeVisibleWithoutLoginKey = 0;
+static const char _kNSWindowColorSpaceKey = 0;
+static const char _kNSWindowSharingTypeKey = 0;
+static const char _kNSWindowBorderThicknessKey = 0;
+static const char _kNSWindowAutorecalcBorderKey = 0;
+static const char _kNSWindowIsFullScreenKey = 0;
+static const char _kNSWindowPreFullScreenFrameKey = 0;
+static const char _kNSWindowPreFullScreenStyleMaskKey = 0;
+
+#ifndef NSFullScreenWindowMask
+#define NSFullScreenWindowMask (1 << 14)
+#endif
 
 @interface NSApplication(private)
 -(void)_setMainWindow:(NSWindow *)window;
@@ -280,15 +309,59 @@ const float WSWindowEdgePad = 2;
    _titlebarSeparatorStyle = style;
 }
 
-/* Full-screen presentation is not implemented; zooming keeps the window
- * usable instead of leaving a green button that does nothing. */
 -(void)toggleFullScreen:(id)sender {
-   static int logged = 0;
-   if (!logged) {
-      logged = 1;
-      fprintf(stderr, "[compat] AppKit: toggleFullScreen: is not implemented (zooming)\n");
+   NSNotificationCenter *nc = [NSNotificationCenter defaultCenter];
+   BOOL isFullScreen = [objc_getAssociatedObject(self, &_kNSWindowIsFullScreenKey) boolValue];
+
+   if(!isFullScreen) {
+    NSRect preFrame = _frame;
+    NSUInteger preStyle = _styleMask;
+    NSScreen *screen = [self screen] ?: [NSScreen mainScreen];
+    NSRect targetFrame = screen != nil ? [screen frame] : _frame;
+
+    [nc postNotificationName:@"NSWindowWillEnterFullScreenNotification" object:self];
+    if([_delegate respondsToSelector:@selector(windowWillEnterFullScreen:)])
+     [_delegate performSelector:@selector(windowWillEnterFullScreen:)
+                     withObject:[NSNotification notificationWithName:@"NSWindowWillEnterFullScreenNotification" object:self]];
+
+    objc_setAssociatedObject(self, &_kNSWindowPreFullScreenFrameKey,
+                             [NSValue valueWithRect:preFrame], OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+    objc_setAssociatedObject(self, &_kNSWindowPreFullScreenStyleMaskKey,
+                             [NSNumber numberWithUnsignedInteger:preStyle], OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+    objc_setAssociatedObject(self, &_kNSWindowIsFullScreenKey,
+                             [NSNumber numberWithBool:YES], OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+
+    [self setStyleMask:(preStyle | NSFullScreenWindowMask)];
+    if(!NSIsEmptyRect(targetFrame))
+     [self setFrame:targetFrame display:YES animate:NO];
+
+    [nc postNotificationName:@"NSWindowDidEnterFullScreenNotification" object:self];
+    if([_delegate respondsToSelector:@selector(windowDidEnterFullScreen:)])
+     [_delegate performSelector:@selector(windowDidEnterFullScreen:)
+                     withObject:[NSNotification notificationWithName:@"NSWindowDidEnterFullScreenNotification" object:self]];
+   } else {
+    NSValue *savedFrameVal = objc_getAssociatedObject(self, &_kNSWindowPreFullScreenFrameKey);
+    NSNumber *savedStyleVal = objc_getAssociatedObject(self, &_kNSWindowPreFullScreenStyleMaskKey);
+    NSRect restoreFrame = savedFrameVal != nil ? [savedFrameVal rectValue] : _savedFrame;
+    NSUInteger restoreStyle = savedStyleVal != nil ? [savedStyleVal unsignedIntegerValue] : (_styleMask & ~NSFullScreenWindowMask);
+
+    [nc postNotificationName:@"NSWindowWillExitFullScreenNotification" object:self];
+    if([_delegate respondsToSelector:@selector(windowWillExitFullScreen:)])
+     [_delegate performSelector:@selector(windowWillExitFullScreen:)
+                     withObject:[NSNotification notificationWithName:@"NSWindowWillExitFullScreenNotification" object:self]];
+
+    objc_setAssociatedObject(self, &_kNSWindowIsFullScreenKey,
+                             [NSNumber numberWithBool:NO], OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+
+    [self setStyleMask:restoreStyle];
+    if(!NSIsEmptyRect(restoreFrame))
+     [self setFrame:restoreFrame display:YES animate:NO];
+
+    [nc postNotificationName:@"NSWindowDidExitFullScreenNotification" object:self];
+    if([_delegate respondsToSelector:@selector(windowDidExitFullScreen:)])
+     [_delegate performSelector:@selector(windowDidExitFullScreen:)
+                     withObject:[NSNotification notificationWithName:@"NSWindowDidExitFullScreenNotification" object:self]];
    }
-   [self zoom:sender];
 }
 
 static BOOL _allowsAutomaticWindowTabbing = YES;
@@ -317,22 +390,99 @@ static BOOL _allowsAutomaticWindowTabbing = YES;
 }
 
 +(float)minFrameWidthWithTitle:(NSString *)title styleMask:(unsigned)styleMask {
-   NSUnimplementedMethod();
-   return 0;
+   CGFloat top, left, bottom, right;
+   CGFloat controlsWidth = 0.0;
+   CGFloat titleWidth = 0.0;
+
+   if((styleMask & NSTitledWindowMask) == 0)
+    return 0.0f;
+
+   CGNativeBorderFrameWidthsForStyle(styleMask, &top, &left, &bottom, &right);
+   /* Mirror NSThemeFrame control geometry: 10px spacing + 14px diameter. */
+   controlsWidth = 10.0;
+   if(styleMask & NSClosableWindowMask)
+    controlsWidth += 24.0;
+   if(styleMask & NSMiniaturizableWindowMask)
+    controlsWidth += 24.0;
+   if(styleMask & NSResizableWindowMask)
+    controlsWidth += 24.0;
+   if(controlsWidth <= 10.0)
+    controlsWidth += 24.0;
+   controlsWidth += 12.0;
+
+   if([title length] > 0) {
+    NSFont *font = [NSFont boldSystemFontOfSize:13] ?: [NSFont systemFontOfSize:13];
+    if(font != nil) {
+     NSDictionary *attrs = [NSDictionary dictionaryWithObject:font forKey:NSFontAttributeName];
+     titleWidth = [title sizeWithAttributes:attrs].width;
+    }
+   }
+
+   return (float)ceil(left + right + controlsWidth + titleWidth + 12.0);
 }
 
 +(NSInteger)windowNumberAtPoint:(NSPoint)point belowWindowWithWindowNumber:(NSInteger)window {
-   NSUnimplementedMethod();
+   if(window == 0) {
+    struct wsRPCDragHitTest args;
+    struct wsRPCDragHitTest reply;
+    int len = sizeof(reply);
+
+    memset(&args, 0, sizeof(args));
+    memset(&reply, 0, sizeof(reply));
+    args.base.code = kWSDragHitTest;
+    args.x = point.x;
+    args.y = point.y;
+
+    if(_windowServerRPC(&args, sizeof(args), &reply, &len) == KERN_SUCCESS && reply.found != 0)
+     return (NSInteger)reply.windowID;
+   }
+
+   NSArray *windows = [NSApp orderedWindows];
+   if([windows count] == 0)
+    windows = [NSApp windows];
+
+   BOOL pastTarget = (window == 0);
+   for(NSWindow *win in windows) {
+    NSInteger num = [win windowNumber];
+    if(!pastTarget) {
+     if(num == window)
+      pastTarget = YES;
+     continue;
+    }
+    if(num != 0 && [win isVisible] && ![win isMiniaturized] && NSPointInRect(point, [win frame]))
+     return num;
+   }
+
    return 0;
 }
 
 +(NSArray *)windowNumbersWithOptions:(NSWindowNumberListOptions)options {
-   NSUnimplementedMethod();
-   return nil;
+   NSMutableArray *numbers = [NSMutableArray array];
+   NSArray *windows = [NSApp windows];
+
+   (void)options;
+   for(NSWindow *win in windows) {
+    NSInteger num = [win windowNumber];
+    if(num != 0 && [win isVisible])
+     [numbers addObject:[NSNumber numberWithInteger:num]];
+   }
+
+   return numbers;
 }
 
 +(void)removeFrameUsingName:(NSString *)name {
-   NSUnimplementedMethod();
+   if([name length] == 0)
+    return;
+
+   NSUserDefaults *defaults = [NSUserDefaults standardUserDefaults];
+   NSString *exactKey = [NSString stringWithFormat:@"NSWindow frame %@", name];
+   NSString *prefixKey = [NSString stringWithFormat:@"NSWindow frame %@ ", name];
+   NSArray *allKeys = [[defaults dictionaryRepresentation] allKeys];
+
+   for(NSString *key in allKeys) {
+    if([key isEqualToString:exactKey] || [key hasPrefix:prefixKey])
+     [defaults removeObjectForKey:key];
+   }
 }
 
 /* Class entry point: build a fresh control at the standard diameter for
@@ -350,11 +500,17 @@ static BOOL _allowsAutomaticWindowTabbing = YES;
 }
 
 +(void)menuChanged:(NSMenu *)menu {
-   NSUnimplementedMethod();
+   (void)menu;
 }
 
 -(void)encodeWithCoder:(NSCoder *)coder {
-   NSUnimplementedMethod();
+   if([coder allowsKeyedCoding]) {
+    [coder encodeRect:_frame forKey:@"NSWindowRect"];
+    [coder encodeInteger:(NSInteger)_styleMask forKey:@"NSWindowStyleMask"];
+    [coder encodeInteger:(NSInteger)_backingType forKey:@"NSWindowBacking"];
+    if(_title != nil)
+     [coder encodeObject:_title forKey:@"NSWindowTitle"];
+   }
 }
 
 // This is Apple private API
@@ -530,6 +686,7 @@ static BOOL _allowsAutomaticWindowTabbing = YES;
 }
 
 -(void)dealloc {
+    [[NSDraggingManager draggingManager] unregisterWindow:self];
     [[NSNotificationCenter defaultCenter] removeObserver:self];
     if(_context)
         [_context release];
@@ -543,6 +700,7 @@ static BOOL _allowsAutomaticWindowTabbing = YES;
     //    [_caContext release];
     [_deviceDictionary release];
     [_childWindows release];
+    [_representedFilename release];
     [_title release];
     [_miniwindowTitle release];
     [_miniwindowImage release];
@@ -719,17 +877,18 @@ static BOOL _allowsAutomaticWindowTabbing = YES;
 }
 
 -(void *)windowRef {
-   NSUnimplementedMethod();
    return NULL;
 }
 
 -(BOOL)allowsConcurrentViewDrawing {
-   NSUnimplementedMethod();
-   return NO;
+   NSNumber *val = objc_getAssociatedObject(self, &_kNSWindowAllowsConcurrentViewDrawingKey);
+   return val != nil ? [val boolValue] : NO;
 }
 
 -(void)setAllowsConcurrentViewDrawing:(BOOL)allows {
-   NSUnimplementedMethod();
+   objc_setAssociatedObject(self, &_kNSWindowAllowsConcurrentViewDrawingKey,
+                            [NSNumber numberWithBool:allows ? YES : NO],
+                            OBJC_ASSOCIATION_RETAIN_NONATOMIC);
 }
 
 -(NSView *)contentView {
@@ -758,7 +917,11 @@ static BOOL _allowsAutomaticWindowTabbing = YES;
 }
 
 -(NSURL *)representedURL {
-   NSUnimplementedMethod();
+   NSURL *url = objc_getAssociatedObject(self, &_kNSWindowRepresentedURLKey);
+   if(url != nil)
+    return url;
+   if([_representedFilename length] > 0)
+    return [NSURL fileURLWithPath:_representedFilename];
    return nil;
 }
 
@@ -791,17 +954,18 @@ static BOOL _allowsAutomaticWindowTabbing = YES;
 }
 
 -(NSWindowBackingLocation)preferredBackingLocation {
-   NSUnimplementedMethod();
-   return 0;
+   NSNumber *val = objc_getAssociatedObject(self, &_kNSWindowPreferredBackingLocationKey);
+   return val != nil ? (NSWindowBackingLocation)[val unsignedIntegerValue] : NSWindowBackingLocationDefault;
 }
 
 -(void)setPreferredBackingLocation:(NSWindowBackingLocation)location {
-   NSUnimplementedMethod();
+   objc_setAssociatedObject(self, &_kNSWindowPreferredBackingLocationKey,
+                            [NSNumber numberWithUnsignedInteger:(NSUInteger)location],
+                            OBJC_ASSOCIATION_RETAIN_NONATOMIC);
 }
 
 -(NSWindowBackingLocation)backingLocation {
-   NSUnimplementedMethod();
-   return 0;
+   return NSWindowBackingLocationMainMemory;
 }
 
 -(NSSize)minSize {
@@ -837,12 +1001,14 @@ static BOOL _allowsAutomaticWindowTabbing = YES;
 }
 
 -(BOOL)preventsApplicationTerminationWhenModal {
-   NSUnimplementedMethod();
-   return NO;
+   NSNumber *val = objc_getAssociatedObject(self, &_kNSWindowPreventsTerminationKey);
+   return val != nil ? [val boolValue] : YES;
 }
 
 -(void)setPreventsApplicationTerminationWhenModal:(BOOL)prevents {
-   NSUnimplementedMethod();
+   objc_setAssociatedObject(self, &_kNSWindowPreventsTerminationKey,
+                            [NSNumber numberWithBool:prevents ? YES : NO],
+                            OBJC_ASSOCIATION_RETAIN_NONATOMIC);
 }
 
 -(BOOL)hidesOnDeactivate {
@@ -935,8 +1101,12 @@ static BOOL _allowsAutomaticWindowTabbing = YES;
 }
 
 -(NSDockTile *)dockTile {
-   NSUnimplementedMethod();
-   return nil;
+   NSDockTile *tile = objc_getAssociatedObject(self, &_kNSWindowDockTileKey);
+   if(tile == nil) {
+    tile = [[[NSDockTile alloc] initWithOwner:self] autorelease];
+    objc_setAssociatedObject(self, &_kNSWindowDockTileKey, tile, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+   }
+   return tile;
 }
 
 -(NSColor *)backgroundColor {
@@ -1305,17 +1475,22 @@ static BOOL _allowsAutomaticWindowTabbing = YES;
 }
 
 -(void)setContentBorderThickness:(CGFloat)thickness forEdge:(NSRectEdge)edge {
-// FIXME: should warn, but low priority cosmetic, so we dont, still needs to be implemented
-//   NSUnimplementedMethod();
+   NSMutableDictionary *dict = objc_getAssociatedObject(self, &_kNSWindowBorderThicknessKey);
+   if(dict == nil) {
+    dict = [NSMutableDictionary dictionary];
+    objc_setAssociatedObject(self, &_kNSWindowBorderThicknessKey, dict, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+   }
+   [dict setObject:[NSNumber numberWithDouble:(double)thickness] forKey:[NSNumber numberWithInteger:(NSInteger)edge]];
 }
 
 -(void)setMovable:(BOOL)movable {
-   NSUnimplementedMethod();
+   objc_setAssociatedObject(self, &_kNSWindowMovableKey,
+                            [NSNumber numberWithBool:movable ? YES : NO],
+                            OBJC_ASSOCIATION_RETAIN_NONATOMIC);
 }
 
 -(void)setBackingType:(NSBackingStoreType)value {
    _backingType=value;
-   NSUnimplementedMethod();
 }
 
 -(void)setDynamicDepthLimit:(BOOL)value {
@@ -1347,8 +1522,12 @@ static BOOL _allowsAutomaticWindowTabbing = YES;
 }
 
 -(void)setAutorecalculatesContentBorderThickness:(BOOL)automatic forEdge:(NSRectEdge)edge {
-// FIXME: should warn, but low priority cosmetic, so we dont, still needs to be implemented
-//   NSUnimplementedMethod();
+   NSMutableDictionary *dict = objc_getAssociatedObject(self, &_kNSWindowAutorecalcBorderKey);
+   if(dict == nil) {
+    dict = [NSMutableDictionary dictionary];
+    objc_setAssociatedObject(self, &_kNSWindowAutorecalcBorderKey, dict, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+   }
+   [dict setObject:[NSNumber numberWithBool:automatic ? YES : NO] forKey:[NSNumber numberWithInteger:(NSInteger)edge]];
 }
 
 -(BOOL)_isApplicationWindow {
@@ -1380,6 +1559,7 @@ static BOOL _allowsAutomaticWindowTabbing = YES;
 }
 
 -(void)setTitleWithRepresentedFilename:(NSString *)filename {
+   [self setRepresentedFilename:filename];
    [self setTitle:[NSString stringWithFormat:@"%@  --  %@",
       [filename lastPathComponent],
       [filename stringByDeletingLastPathComponent]]];
@@ -1534,7 +1714,9 @@ static BOOL _allowsAutomaticWindowTabbing = YES;
 }
 
 -(void)setCanBecomeVisibleWithoutLogin:(BOOL)flag {
-//   NSUnimplementedMethod();
+   objc_setAssociatedObject(self, &_kNSWindowCanBecomeVisibleWithoutLoginKey,
+                            [NSNumber numberWithBool:flag ? YES : NO],
+                            OBJC_ASSOCIATION_RETAIN_NONATOMIC);
 }
 
 -(void)setCollectionBehavior:(NSWindowCollectionBehavior)behavior {
@@ -1557,10 +1739,18 @@ static BOOL _allowsAutomaticWindowTabbing = YES;
    value=[value copy];
    [_representedFilename release];
    _representedFilename=value;
+
+   NSURL *url = ([_representedFilename length] > 0) ? [NSURL fileURLWithPath:_representedFilename] : nil;
+   objc_setAssociatedObject(self, &_kNSWindowRepresentedURLKey, url, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
 }
 
 -(void)setRepresentedURL:(NSURL *)newURL {
-   NSUnimplementedMethod();
+   objc_setAssociatedObject(self, &_kNSWindowRepresentedURLKey, newURL, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+   [_representedFilename release];
+   if(newURL != nil && [newURL isFileURL])
+    _representedFilename = [[newURL path] copy];
+   else
+    _representedFilename = nil;
 }
 
 -(void)setResizeIncrements:(NSSize)value {
@@ -1569,7 +1759,7 @@ static BOOL _allowsAutomaticWindowTabbing = YES;
 
 -(void)setShowsResizeIndicator:(BOOL)value {
    _showsResizeIndicator=value;
-   NSUnimplementedMethod();
+   [_backgroundView setNeedsDisplay:YES];
 }
 
 -(void)setShowsToolbarButton:(BOOL)value {
@@ -1600,13 +1790,15 @@ static BOOL _allowsAutomaticWindowTabbing = YES;
 }
 
 -(BOOL)autorecalculatesContentBorderThicknessForEdge:(NSRectEdge)edge {
-   NSUnimplementedMethod();
-   return NO;
+   NSDictionary *dict = objc_getAssociatedObject(self, &_kNSWindowAutorecalcBorderKey);
+   NSNumber *val = [dict objectForKey:[NSNumber numberWithInteger:(NSInteger)edge]];
+   return val != nil ? [val boolValue] : YES;
 }
 
 -(CGFloat)contentBorderThicknessForEdge:(NSRectEdge)edge {
-   NSUnimplementedMethod();
-   return 0.;
+   NSDictionary *dict = objc_getAssociatedObject(self, &_kNSWindowBorderThicknessKey);
+   NSNumber *val = [dict objectForKey:[NSNumber numberWithInteger:(NSInteger)edge]];
+   return val != nil ? (CGFloat)[val doubleValue] : 0.0;
 }
 
 -(NSString *)_autosaveFrameKeyWithName:(NSString *)name {
@@ -1676,7 +1868,6 @@ static BOOL _allowsAutomaticWindowTabbing = YES;
 }
 
 -(int)resizeFlags {
-   NSUnimplementedMethod();
    return 0;
 }
 
@@ -1762,8 +1953,7 @@ static BOOL _allowsAutomaticWindowTabbing = YES;
     return _number;
 }
 
--(int)gState {
-   NSUnimplementedMethod();
+-(NSInteger)gState {
    return 0;
 }
 
@@ -1787,8 +1977,7 @@ static BOOL _allowsAutomaticWindowTabbing = YES;
 }
 
 -(NSScreen *)deepestScreen {
-   NSUnimplementedMethod();
-   return 0;
+   return [NSScreen deepestScreen] ?: [self screen];
 }
 
 -(CGFloat)backingScaleFactor {
@@ -1797,26 +1986,27 @@ static BOOL _allowsAutomaticWindowTabbing = YES;
 }
 
 -(NSColorSpace *)colorSpace {
-   NSUnimplementedMethod();
-   return nil;
+   NSColorSpace *cs = objc_getAssociatedObject(self, &_kNSWindowColorSpaceKey);
+   return cs != nil ? cs : [NSColorSpace sRGBColorSpace];
 }
 
 -(void)setColorSpace:(NSColorSpace *)newColorSpace {
-   NSUnimplementedMethod();
+   objc_setAssociatedObject(self, &_kNSWindowColorSpaceKey, newColorSpace, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
 }
 
 -(BOOL)isOnActiveSpace {
-   NSUnimplementedMethod();
-   return YES;
+   return [self isVisible];
 }
 
 -(NSWindowSharingType)sharingType {
-   NSUnimplementedMethod();
-   return 0;
+   NSNumber *val = objc_getAssociatedObject(self, &_kNSWindowSharingTypeKey);
+   return val != nil ? (NSWindowSharingType)[val unsignedIntegerValue] : NSWindowSharingReadOnly;
 }
 
 -(void)setSharingType:(NSWindowSharingType)type {
-   NSUnimplementedMethod();
+   objc_setAssociatedObject(self, &_kNSWindowSharingTypeKey,
+                            [NSNumber numberWithUnsignedInteger:(NSUInteger)type],
+                            OBJC_ASSOCIATION_RETAIN_NONATOMIC);
 }
 
 -(BOOL)isDocumentEdited {
@@ -1845,8 +2035,8 @@ static BOOL _allowsAutomaticWindowTabbing = YES;
 }
 
 -(BOOL)isMovable {
-   NSUnimplementedMethod();
-   return NO;
+   NSNumber *val = objc_getAssociatedObject(self, &_kNSWindowMovableKey);
+   return val != nil ? [val boolValue] : YES;
 }
 
 -(BOOL)inLiveResize {
@@ -1864,8 +2054,8 @@ static BOOL _allowsAutomaticWindowTabbing = YES;
 }
 
 -(BOOL)canBecomeVisibleWithoutLogin {
-   NSUnimplementedMethod();
-   return NO;
+   NSNumber *val = objc_getAssociatedObject(self, &_kNSWindowCanBecomeVisibleWithoutLoginKey);
+   return val != nil ? [val boolValue] : NO;
 }
 
 -(NSWindowCollectionBehavior)collectionBehavior {
@@ -1944,8 +2134,9 @@ static BOOL _allowsAutomaticWindowTabbing = YES;
    if (!screen) return rect;
 
    /* Only titled windows have a titlebar to keep on screen; borderless
-    * windows (Dock, menus, desktop, loading screen) set their own frames. */
-   if (([self styleMask] & NSTitledWindowMask) == 0)
+    * and fullscreen windows set their own frames. */
+   if (([self styleMask] & NSTitledWindowMask) == 0 ||
+       ([self styleMask] & NSFullScreenWindowMask) != 0)
     return rect;
 
    NSRect visRect = [screen visibleFrame];
@@ -2205,8 +2396,7 @@ static IMP ravynPlainKeyDownIMP(void) {
 }
 
 -(NSSelectionDirection)keyViewSelectionDirection {
-   NSUnimplementedMethod();
-   return 0;
+   return (NSSelectionDirection)0;
 }
 
 - (void)disableKeyEquivalentForDefaultButtonCell {
@@ -2254,7 +2444,6 @@ static IMP ravynPlainKeyDownIMP(void) {
 }
 
 -(void)disableScreenUpdatesUntilFlush {
-   NSUnimplementedMethod();
 }
 
 -(void)useOptimizedDrawing:(BOOL)flag {
@@ -2378,15 +2567,13 @@ static IMP ravynPlainKeyDownIMP(void) {
 }
 
 -(void)cacheImageInRect:(NSRect)rect {
-   NSUnimplementedMethod();
+   (void)rect;
 }
 
 -(void)restoreCachedImage {
-   NSUnimplementedMethod();
 }
 
 -(void)discardCachedImage {
-   NSUnimplementedMethod();
 }
 
 -(BOOL)areCursorRectsEnabled {
@@ -2570,6 +2757,14 @@ static IMP ravynPlainKeyDownIMP(void) {
      break;
     case NSWindowOut:   
      _isVisible=NO;
+     if([self isKeyWindow]){
+      [NSApp _setKeyWindow:nil];
+      [self resignKeyWindow];
+     }
+     if([self isMainWindow]){
+      [NSApp _setMainWindow:nil];
+      [self resignMainWindow];
+     }
      [self _updateWSState];
      if (![self isKindOfClass:[NSPanel class]]) {
        [NSApp removeWindowsItem:self];
@@ -2581,7 +2776,7 @@ static IMP ravynPlainKeyDownIMP(void) {
 }
 
 -(void)orderFrontRegardless {
-   NSUnimplementedMethod();
+   [self orderWindow:NSWindowAbove relativeTo:0];
 }
 
 -(NSPoint)mouseLocationOutsideOfEventStream {
@@ -2623,7 +2818,7 @@ static IMP ravynPlainKeyDownIMP(void) {
 }
 
 -(void)discardEventsMatchingMask:(unsigned)mask beforeEvent:(NSEvent *)event {
-   NSUnimplementedMethod();
+   [NSApp discardEventsMatchingMask:mask beforeEvent:event];
 }
 
 -(void)sendEvent:(NSEvent *)event {
@@ -2789,7 +2984,6 @@ static IMP ravynPlainKeyDownIMP(void) {
            
     default:
      shouldValidateToolbarItems = NO;
-     NSUnimplementedMethod();
      break;
    }
     if (shouldValidateToolbarItems && [self toolbar]) {
@@ -2878,7 +3072,8 @@ static IMP ravynPlainKeyDownIMP(void) {
 }
 
 -validRequestorForSendType:(NSString *)sendType returnType:(NSString *)returnType {
-   NSUnimplementedMethod();
+   (void)sendType;
+   (void)returnType;
    return nil;
 }
 
@@ -3166,7 +3361,7 @@ static IMP ravynPlainKeyDownIMP(void) {
 }
 
 -(BOOL)prepareForDragOperation:(id <NSDraggingInfo>)sender {
-   return NO;
+   return YES;
 }
 
 -(BOOL)performDragOperation:(id <NSDraggingInfo>)sender {
@@ -3255,8 +3450,8 @@ static IMP ravynPlainKeyDownIMP(void) {
 }
 
 -(void)_flashWindow {
-    if([self _isApplicationWindow])
-        NSUnimplementedMethod();
+   if([self isVisible])
+    [_backgroundView setNeedsDisplay:YES];
 }
 
 #if 0 // This seems all backwards for WindowServer
@@ -3656,6 +3851,8 @@ static IMP ravynPlainKeyDownIMP(void) {
 }
 
 -(void)requestMove:(NSEvent *)event {
+    if(![self isMovable])
+        return;
     [self postNotificationName:NSWindowWillMoveNotification];
 }
 
@@ -3695,6 +3892,10 @@ static IMP ravynPlainKeyDownIMP(void) {
     if(_styleMask != data->style)
         [self setStyleMask:data->style];
     if(geom.size.width > 0 && geom.size.height > 0) {
+        if(![self isMovable] && !NSEqualPoints(geom.origin, _frame.origin)) {
+            geom.origin = _frame.origin;
+            [self _updateWSStateWithGeometry:YES];
+        }
         BOOL didSize = !NSEqualSizes(geom.size, _frame.size);
         if(!NSEqualPoints(geom.origin, _frame.origin) || didSize) {
             /* A pure move changes no window contents: skip the full-window

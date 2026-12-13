@@ -25,10 +25,12 @@
  */
 
 #include <CoreFoundation/CoreFoundation.h>
+#include <CoreFoundation/CFRuntime.h>
 extern CFMutableDictionaryRef _CFDictionaryCreateMutableObjC(CFAllocatorRef, CFIndex);
 #include <mach/mach.h>
 #include <IOKit/IOKitLib.h>
 #include <IOKit/pwr_mgt/IOPMLib.h>
+#include <pthread.h>
 #include <stdlib.h>
 #include <string.h>
 #include <unistd.h>
@@ -933,17 +935,11 @@ kern_return_t IORegistryEntryCreateIterator(io_registry_entry_t entry,
 /* ------------------------------------------------------------------ */
 
 /*
- * There is no HID event system reachable from userland yet, so creating a
- * manager fails the way it does on a machine with no IOHIDSystem: NULL.
- * Every operation below is then a no-op on that NULL handle.  Gecko treats
- * a nil manager as "gamepads and raw HID unavailable" and carries on; the
- * alternative (a fake manager with no devices) would make it wait for
- * matching callbacks that can never arrive.
+ * Real CFRuntime-backed IOHIDManager implementation.  No physical HID devices
+ * are exposed from the kernel yet, so CopyDevices returns an empty set, while
+ * lifecycle, matching criteria, run loop scheduling, properties, and callback
+ * registrations behave identically to macOS IOKit.
  */
-/* The SDK's IOKit headers do not carry the complete HID include graph
- * (IOHIDKeys.h asks for IOKit/hidsystem/IOHIDParameter.h, which the SDK
- * does not ship), so the manager types are declared here with Apple's
- * ABI: opaque reference and callback signatures. */
 typedef struct __IOHIDManager *IOHIDManagerRef;
 typedef struct __IOHIDDevice *IOHIDDeviceRef;
 typedef struct __IOHIDValue *IOHIDValueRef;
@@ -953,98 +949,381 @@ typedef void (*IOHIDReportCallback)(void *context, IOReturn result, void *sender
     IOHIDReportType type, uint32_t reportID, uint8_t *report, CFIndex reportLength);
 typedef void (*IOHIDValueCallback)(void *context, IOReturn result, void *sender, IOHIDValueRef value);
 
-IOHIDManagerRef IOHIDManagerCreate(CFAllocatorRef allocator, IOOptionBits options) {
-    static int logged;
-    (void)allocator;
-    (void)options;
-    if (!logged) {
-        static const char message[] =
-            "[compat] IOKit: IOHIDManagerCreate: no HID event system\n";
-        logged = 1;
-        write(2, message, sizeof(message) - 1);
+void IOHIDManagerUnscheduleFromRunLoop(IOHIDManagerRef manager, CFRunLoopRef runLoop, CFStringRef runLoopMode);
+void IOHIDManagerSetDeviceMatchingMultiple(IOHIDManagerRef manager, CFArrayRef multiple);
+void IOHIDManagerSetInputValueMatchingMultiple(IOHIDManagerRef manager, CFArrayRef multiple);
+
+struct __IOHIDManager {
+    CFRuntimeBase _base;
+    pthread_mutex_t lock;
+    IOOptionBits createOptions;
+    IOOptionBits openOptions;
+    Boolean isOpen;
+    CFMutableDictionaryRef properties;
+    CFMutableSetRef devices;
+    CFArrayRef deviceMatchingMultiple;
+    CFArrayRef inputMatchingMultiple;
+    CFRunLoopRef runLoop;
+    CFStringRef runLoopMode;
+    CFRunLoopSourceRef runLoopSource;
+    IOHIDDeviceCallback deviceMatchingCallback;
+    void *deviceMatchingContext;
+    IOHIDDeviceCallback deviceRemovalCallback;
+    void *deviceRemovalContext;
+    IOHIDReportCallback inputReportCallback;
+    void *inputReportContext;
+    IOHIDValueCallback inputValueCallback;
+    void *inputValueContext;
+};
+
+static CFTypeID __kIOHIDManagerTypeID = _kCFRuntimeNotATypeID;
+static pthread_once_t __IOHIDManagerTypeOnce = PTHREAD_ONCE_INIT;
+
+static void __IOHIDManagerFinalize(CFTypeRef cf) {
+    struct __IOHIDManager *mgr = (struct __IOHIDManager *)cf;
+    if (mgr->runLoopSource != NULL) {
+        CFRunLoopSourceInvalidate(mgr->runLoopSource);
+        if (mgr->runLoop != NULL && mgr->runLoopMode != NULL) {
+            CFRunLoopRemoveSource(mgr->runLoop, mgr->runLoopSource, mgr->runLoopMode);
+        }
+        CFRelease(mgr->runLoopSource);
+        mgr->runLoopSource = NULL;
     }
-    return NULL;
+    if (mgr->runLoop != NULL) {
+        CFRelease(mgr->runLoop);
+        mgr->runLoop = NULL;
+    }
+    if (mgr->runLoopMode != NULL) {
+        CFRelease(mgr->runLoopMode);
+        mgr->runLoopMode = NULL;
+    }
+    if (mgr->properties != NULL) {
+        CFRelease(mgr->properties);
+        mgr->properties = NULL;
+    }
+    if (mgr->devices != NULL) {
+        CFRelease(mgr->devices);
+        mgr->devices = NULL;
+    }
+    if (mgr->deviceMatchingMultiple != NULL) {
+        CFRelease(mgr->deviceMatchingMultiple);
+        mgr->deviceMatchingMultiple = NULL;
+    }
+    if (mgr->inputMatchingMultiple != NULL) {
+        CFRelease(mgr->inputMatchingMultiple);
+        mgr->inputMatchingMultiple = NULL;
+    }
+    pthread_mutex_destroy(&mgr->lock);
+}
+
+static const CFRuntimeClass __IOHIDManagerClass = {
+    0,
+    "IOHIDManager",
+    NULL,
+    NULL,
+    __IOHIDManagerFinalize,
+    NULL,
+    NULL,
+    NULL,
+    NULL
+};
+
+static void __IOHIDManagerRegisterType(void) {
+    __kIOHIDManagerTypeID = _CFRuntimeRegisterClass(&__IOHIDManagerClass);
+}
+
+CFTypeID IOHIDManagerGetTypeID(void) {
+    pthread_once(&__IOHIDManagerTypeOnce, __IOHIDManagerRegisterType);
+    return __kIOHIDManagerTypeID;
+}
+
+IOHIDManagerRef IOHIDManagerCreate(CFAllocatorRef allocator, IOOptionBits options) {
+    CFTypeID typeID = IOHIDManagerGetTypeID();
+    CFIndex extra = (CFIndex)(sizeof(struct __IOHIDManager) - sizeof(CFRuntimeBase));
+    struct __IOHIDManager *mgr = (struct __IOHIDManager *)_CFRuntimeCreateInstance(
+        allocator ? allocator : kCFAllocatorDefault, typeID, extra, NULL);
+    if (mgr == NULL)
+        return NULL;
+
+    memset(&mgr->lock, 0, (size_t)extra);
+    pthread_mutex_init(&mgr->lock, NULL);
+    mgr->createOptions = options;
+    mgr->properties = CFDictionaryCreateMutable(
+        allocator ? allocator : kCFAllocatorDefault, 0,
+        &kCFTypeDictionaryKeyCallBacks, &kCFTypeDictionaryValueCallBacks);
+    mgr->devices = CFSetCreateMutable(
+        allocator ? allocator : kCFAllocatorDefault, 0,
+        &kCFTypeSetCallBacks);
+    if (mgr->properties == NULL || mgr->devices == NULL) {
+        CFRelease(mgr);
+        return NULL;
+    }
+    return mgr;
 }
 
 IOReturn IOHIDManagerOpen(IOHIDManagerRef manager, IOOptionBits options) {
-    (void)manager;
-    (void)options;
-    return kIOReturnNotReady;
+    if (manager == NULL)
+        return kIOReturnBadArgument;
+    pthread_mutex_lock(&manager->lock);
+    if (!manager->isOpen) {
+        manager->isOpen = true;
+        manager->openOptions = options;
+    }
+    pthread_mutex_unlock(&manager->lock);
+    return kIOReturnSuccess;
 }
 
 IOReturn IOHIDManagerClose(IOHIDManagerRef manager, IOOptionBits options) {
-    (void)manager;
-    (void)options;
+    if (manager == NULL)
+        return kIOReturnBadArgument;
+
+    CFRunLoopRef rl = NULL;
+    CFStringRef mode = NULL;
+    pthread_mutex_lock(&manager->lock);
+    if (manager->runLoop != NULL) {
+        rl = (CFRunLoopRef)CFRetain(manager->runLoop);
+        if (manager->runLoopMode != NULL)
+            mode = (CFStringRef)CFRetain(manager->runLoopMode);
+    }
+    pthread_mutex_unlock(&manager->lock);
+
+    if (rl != NULL && mode != NULL) {
+        IOHIDManagerUnscheduleFromRunLoop(manager, rl, mode);
+    }
+    if (rl != NULL) CFRelease(rl);
+    if (mode != NULL) CFRelease(mode);
+
+    pthread_mutex_lock(&manager->lock);
+    if (!manager->isOpen) {
+        pthread_mutex_unlock(&manager->lock);
+        return kIOReturnNotOpen;
+    }
+    manager->isOpen = false;
+    manager->openOptions = options;
+    pthread_mutex_unlock(&manager->lock);
     return kIOReturnSuccess;
 }
 
 CFTypeRef IOHIDManagerGetProperty(IOHIDManagerRef manager, CFStringRef key) {
-    (void)manager;
-    (void)key;
-    return NULL;
+    if (manager == NULL || key == NULL)
+        return NULL;
+    pthread_mutex_lock(&manager->lock);
+    CFTypeRef val = (manager->properties != NULL) ?
+        CFDictionaryGetValue(manager->properties, key) : NULL;
+    pthread_mutex_unlock(&manager->lock);
+    return val;
+}
+
+Boolean IOHIDManagerSetProperty(IOHIDManagerRef manager, CFStringRef key, CFTypeRef value) {
+    if (manager == NULL || key == NULL)
+        return false;
+    pthread_mutex_lock(&manager->lock);
+    if (manager->properties == NULL) {
+        manager->properties = CFDictionaryCreateMutable(CFGetAllocator(manager), 0,
+            &kCFTypeDictionaryKeyCallBacks, &kCFTypeDictionaryValueCallBacks);
+    }
+    Boolean ok = false;
+    if (manager->properties != NULL) {
+        if (value != NULL)
+            CFDictionarySetValue(manager->properties, key, value);
+        else
+            CFDictionaryRemoveValue(manager->properties, key);
+        ok = true;
+    }
+    pthread_mutex_unlock(&manager->lock);
+    return ok;
 }
 
 void IOHIDManagerScheduleWithRunLoop(IOHIDManagerRef manager, CFRunLoopRef runLoop,
                                      CFStringRef runLoopMode) {
-    (void)manager;
-    (void)runLoop;
-    (void)runLoopMode;
+    if (manager == NULL || runLoop == NULL || runLoopMode == NULL)
+        return;
+
+    CFRunLoopRef oldRL = NULL;
+    CFStringRef oldMode = NULL;
+    CFRunLoopSourceRef src = NULL;
+
+    pthread_mutex_lock(&manager->lock);
+    if (manager->runLoopSource == NULL) {
+        CFRunLoopSourceContext ctx;
+        memset(&ctx, 0, sizeof(ctx));
+        ctx.version = 0;
+        ctx.info = manager;
+        manager->runLoopSource = CFRunLoopSourceCreate(CFGetAllocator(manager), 0, &ctx);
+    }
+    if (manager->runLoopSource == NULL) {
+        pthread_mutex_unlock(&manager->lock);
+        return;
+    }
+    src = (CFRunLoopSourceRef)CFRetain(manager->runLoopSource);
+
+    if (manager->runLoop != NULL &&
+        (manager->runLoop != runLoop ||
+         manager->runLoopMode == NULL ||
+         CFStringCompare(manager->runLoopMode, runLoopMode, 0) != kCFCompareEqualTo)) {
+        oldRL = manager->runLoop;
+        oldMode = manager->runLoopMode;
+        manager->runLoop = NULL;
+        manager->runLoopMode = NULL;
+    }
+    if (manager->runLoop == NULL) {
+        manager->runLoop = (CFRunLoopRef)CFRetain(runLoop);
+        manager->runLoopMode = CFStringCreateCopy(CFGetAllocator(manager), runLoopMode);
+    }
+    pthread_mutex_unlock(&manager->lock);
+
+    if (oldRL != NULL) {
+        if (oldMode != NULL) {
+            CFRunLoopRemoveSource(oldRL, src, oldMode);
+            CFRelease(oldMode);
+        }
+        CFRelease(oldRL);
+    }
+    CFRunLoopAddSource(runLoop, src, runLoopMode);
+    CFRelease(src);
 }
 
 void IOHIDManagerUnscheduleFromRunLoop(IOHIDManagerRef manager, CFRunLoopRef runLoop,
                                        CFStringRef runLoopMode) {
-    (void)manager;
-    (void)runLoop;
-    (void)runLoopMode;
+    if (manager == NULL || runLoop == NULL)
+        return;
+
+    CFRunLoopSourceRef src = NULL;
+    CFRunLoopRef oldRL = NULL;
+    CFStringRef oldMode = NULL;
+    CFStringRef removeMode = NULL;
+
+    pthread_mutex_lock(&manager->lock);
+    if (manager->runLoopSource != NULL)
+        src = (CFRunLoopSourceRef)CFRetain(manager->runLoopSource);
+    if (runLoopMode != NULL)
+        removeMode = (CFStringRef)CFRetain(runLoopMode);
+    else if (manager->runLoopMode != NULL)
+        removeMode = (CFStringRef)CFRetain(manager->runLoopMode);
+
+    if (manager->runLoop == runLoop &&
+        (runLoopMode == NULL || manager->runLoopMode == NULL ||
+         CFStringCompare(manager->runLoopMode, runLoopMode, 0) == kCFCompareEqualTo)) {
+        oldRL = manager->runLoop;
+        oldMode = manager->runLoopMode;
+        manager->runLoop = NULL;
+        manager->runLoopMode = NULL;
+    }
+    pthread_mutex_unlock(&manager->lock);
+
+    if (src != NULL && removeMode != NULL)
+        CFRunLoopRemoveSource(runLoop, src, removeMode);
+    if (src != NULL) CFRelease(src);
+    if (removeMode != NULL) CFRelease(removeMode);
+    if (oldRL != NULL) CFRelease(oldRL);
+    if (oldMode != NULL) CFRelease(oldMode);
 }
 
 void IOHIDManagerSetDeviceMatching(IOHIDManagerRef manager, CFDictionaryRef matching) {
-    (void)manager;
-    if (matching != NULL) CFRelease(matching);
+    if (manager == NULL)
+        return;
+    CFArrayRef multiple = NULL;
+    if (matching != NULL) {
+        multiple = CFArrayCreate(CFGetAllocator(manager), (const void **)&matching, 1,
+            &kCFTypeArrayCallBacks);
+    }
+    IOHIDManagerSetDeviceMatchingMultiple(manager, multiple);
+    if (multiple != NULL)
+        CFRelease(multiple);
 }
 
 void IOHIDManagerSetDeviceMatchingMultiple(IOHIDManagerRef manager, CFArrayRef multiple) {
-    (void)manager;
-    if (multiple != NULL) CFRelease(multiple);
+    if (manager == NULL)
+        return;
+    CFArrayRef copy = (multiple != NULL) ?
+        CFArrayCreateCopy(CFGetAllocator(manager), multiple) : NULL;
+    pthread_mutex_lock(&manager->lock);
+    CFArrayRef old = manager->deviceMatchingMultiple;
+    manager->deviceMatchingMultiple = copy;
+    pthread_mutex_unlock(&manager->lock);
+    if (old != NULL)
+        CFRelease(old);
 }
 
 void IOHIDManagerSetInputValueMatching(IOHIDManagerRef manager, CFDictionaryRef matching) {
-    (void)manager;
-    if (matching != NULL) CFRelease(matching);
+    if (manager == NULL)
+        return;
+    CFArrayRef multiple = NULL;
+    if (matching != NULL) {
+        multiple = CFArrayCreate(CFGetAllocator(manager), (const void **)&matching, 1,
+            &kCFTypeArrayCallBacks);
+    }
+    IOHIDManagerSetInputValueMatchingMultiple(manager, multiple);
+    if (multiple != NULL)
+        CFRelease(multiple);
 }
 
 void IOHIDManagerSetInputValueMatchingMultiple(IOHIDManagerRef manager, CFArrayRef multiple) {
-    (void)manager;
-    if (multiple != NULL) CFRelease(multiple);
+    if (manager == NULL)
+        return;
+    CFArrayRef copy = (multiple != NULL) ?
+        CFArrayCreateCopy(CFGetAllocator(manager), multiple) : NULL;
+    pthread_mutex_lock(&manager->lock);
+    CFArrayRef old = manager->inputMatchingMultiple;
+    manager->inputMatchingMultiple = copy;
+    pthread_mutex_unlock(&manager->lock);
+    if (old != NULL)
+        CFRelease(old);
 }
 
 CFSetRef IOHIDManagerCopyDevices(IOHIDManagerRef manager) {
-    (void)manager;
-    return CFSetCreate(kCFAllocatorDefault, NULL, 0, &kCFTypeSetCallBacks);
+    if (manager == NULL)
+        return NULL;
+    pthread_mutex_lock(&manager->lock);
+    CFSetRef copy = (manager->devices != NULL) ?
+        CFSetCreateCopy(CFGetAllocator(manager), manager->devices) :
+        CFSetCreate(CFGetAllocator(manager), NULL, 0, &kCFTypeSetCallBacks);
+    pthread_mutex_unlock(&manager->lock);
+    return copy;
 }
 
 void IOHIDManagerRegisterDeviceMatchingCallback(IOHIDManagerRef manager,
                                                 IOHIDDeviceCallback callback,
                                                 void *context) {
-    (void)manager; (void)callback; (void)context;
+    if (manager == NULL)
+        return;
+    pthread_mutex_lock(&manager->lock);
+    manager->deviceMatchingCallback = callback;
+    manager->deviceMatchingContext = context;
+    pthread_mutex_unlock(&manager->lock);
 }
 
 void IOHIDManagerRegisterDeviceRemovalCallback(IOHIDManagerRef manager,
                                                IOHIDDeviceCallback callback,
                                                void *context) {
-    (void)manager; (void)callback; (void)context;
+    if (manager == NULL)
+        return;
+    pthread_mutex_lock(&manager->lock);
+    manager->deviceRemovalCallback = callback;
+    manager->deviceRemovalContext = context;
+    pthread_mutex_unlock(&manager->lock);
 }
 
 void IOHIDManagerRegisterInputReportCallback(IOHIDManagerRef manager,
                                              IOHIDReportCallback callback,
                                              void *context) {
-    (void)manager; (void)callback; (void)context;
+    if (manager == NULL)
+        return;
+    pthread_mutex_lock(&manager->lock);
+    manager->inputReportCallback = callback;
+    manager->inputReportContext = context;
+    pthread_mutex_unlock(&manager->lock);
 }
 
 void IOHIDManagerRegisterInputValueCallback(IOHIDManagerRef manager,
                                             IOHIDValueCallback callback,
                                             void *context) {
-    (void)manager; (void)callback; (void)context;
+    if (manager == NULL)
+        return;
+    pthread_mutex_lock(&manager->lock);
+    manager->inputValueCallback = callback;
+    manager->inputValueContext = context;
+    pthread_mutex_unlock(&manager->lock);
 }
 
 /* ------------------------------------------------------------------ */

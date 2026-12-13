@@ -35,7 +35,7 @@ XNU_IOKIT_HDRS = ${ROOT_SOURCE_DIR}/Kernel/xnu/BUILD/dst/System/Library/Framewor
 # and it keeps the tree free of generated links.
 IOKIT_INC = ${.OBJDIR}/inc
 
-${IOKIT_INC}/.stamp:
+${IOKIT_INC}/.stamp: ${.CURDIR}/Makefile
 	@mkdir -p "${IOKIT_INC}/IOKit/pwr_mgt" "${IOKIT_INC}/IOKit/hid"
 	@ln -sfn "${IOKITUSER}/IOKitLib.h" "${IOKIT_INC}/IOKit/IOKitLib.h"
 	@ln -sfn "${IOKITUSER}/IOKitLibPrivate.h" "${IOKIT_INC}/IOKit/IOKitLibPrivate.h"
@@ -49,6 +49,7 @@ ${IOKIT_INC}/.stamp:
 	@ln -sfn "${XNU_IOKIT_HDRS}/IOKitKeys.h" "${IOKIT_INC}/IOKit/IOKitKeys.h"
 	@ln -sfn "${XNU_IOKIT_HDRS}/IOKitServer.h" "${IOKIT_INC}/IOKit/IOKitServer.h"
 	@ln -sfn "${XNU_IOKIT_HDRS}/IOMessage.h" "${IOKIT_INC}/IOKit/IOMessage.h"
+	@ln -sfn "${XNU_IOKIT_HDRS}/OSMessageNotification.h" "${IOKIT_INC}/IOKit/OSMessageNotification.h"
 	@ln -sfn "${XNU_IOKIT_HDRS}/IOMapTypes.h" "${IOKIT_INC}/IOKit/IOMapTypes.h"
 	@ln -sfn "${XNU_IOKIT_HDRS}/IODataQueueShared.h" "${IOKIT_INC}/IOKit/IODataQueueShared.h"
 	@ln -sfn "${XNU_IOKIT_HDRS}/IOSerialStreamSync.h" "${IOKIT_INC}/IOKit/IOSerialStreamSync.h" 2>/dev/null || true

@@ -2477,6 +2477,10 @@ standardAboutPanel] retain];
 }
 
 -(void)_removeWindow:(NSWindow *)window {
+    if(window==_keyWindow)
+        [self _setKeyWindow:nil];
+    if(window==_mainWindow)
+        [self _setMainWindow:nil];
     [_windows removeObject:window];
     [self _checkForTerminate];
 }

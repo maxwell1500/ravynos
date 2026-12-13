@@ -157,15 +157,15 @@ APPKIT_EXPORT NSString *const NSViewFocusDidChangeNotification;
 
 - (NSArray *)subviews;
 - (BOOL)autoresizesSubviews;
-- (unsigned)autoresizingMask;
+- (NSUInteger)autoresizingMask;
 - (NSFocusRingType)focusRingType;
 
-- (int)tag;
+- (NSInteger)tag;
 - (BOOL)isFlipped;
 - (BOOL)isOpaque;
 - (CGFloat)alphaValue;
 - (void)setAlphaValue:(CGFloat)alpha;
-- (int)gState;
+- (NSInteger)gState;
 - (NSRect)visibleRect;
 - (BOOL)wantsDefaultClipping;
 
@@ -191,7 +191,7 @@ APPKIT_EXPORT NSString *const NSViewFocusDidChangeNotification;
 - (NSMenuItem *)enclosingMenuItem;
 - (NSString *)toolTip;
 
-- viewWithTag:(int)tag;
+- (id)viewWithTag:(NSInteger)tag;
 - (NSView *)hitTest:(NSPoint)point;
 
 - (NSPoint)convertPoint:(NSPoint)point fromView:(NSView *)viewOrNil;
@@ -213,13 +213,6 @@ APPKIT_EXPORT NSString *const NSViewFocusDidChangeNotification;
 - (void)setBoundsOrigin:(NSPoint)origin;
 - (void)setBoundsRotation:(CGFloat)angle;
 
-- (CGFloat)frameRotation;
-- (CGFloat)boundsRotation;
-
-- (void)setFrameRotation:(CGFloat)degrees;
-- (void)setBoundsRotation:(CGFloat)degrees;
-- (void)rotateByAngle:(CGFloat)degrees;
-
 - (void)setPostsFrameChangedNotifications:(BOOL)flag;
 - (void)setPostsBoundsChangedNotifications:(BOOL)flag;
 
@@ -231,7 +224,7 @@ APPKIT_EXPORT NSString *const NSViewFocusDidChangeNotification;
 - (void)didAddSubview:(NSView *)subview;
 - (void)willRemoveSubview:(NSView *)subview;
 - (void)setAutoresizesSubviews:(BOOL)flag;
-- (void)setAutoresizingMask:(unsigned int)mask;
+- (void)setAutoresizingMask:(NSUInteger)mask;
 - (void)setFocusRingType:(NSFocusRingType)value;
 
 - (void)setNextKeyView:(NSView *)next;
@@ -371,14 +364,14 @@ APPKIT_EXPORT NSString *const NSViewFocusDidChangeNotification;
 - (void)drawSheetBorderWithSize:(NSSize)size;
 - (void)drawPageBorderWithSize:(NSSize)size;
 
-- (float)widthAdjustLimit;
-- (float)heightAdjustLimit;
-- (void)adjustPageWidthNew:(float *)adjustedRight left:(float)left right:(float)right limit:(float)limit;
-- (void)adjustPageHeightNew:(float *)adjustedBottom top:(float)top bottom:(float)bottom limit:(float)limit;
+- (CGFloat)widthAdjustLimit;
+- (CGFloat)heightAdjustLimit;
+- (void)adjustPageWidthNew:(CGFloat *)adjustedRight left:(CGFloat)left right:(CGFloat)right limit:(CGFloat)limit;
+- (void)adjustPageHeightNew:(CGFloat *)adjustedBottom top:(CGFloat)top bottom:(CGFloat)bottom limit:(CGFloat)limit;
 
 - (BOOL)knowsPageRange:(NSRange *)range;
 - (NSPoint)locationOfPrintRect:(NSRect)rect;
-- (NSRect)rectForPage:(int)page;
+- (NSRect)rectForPage:(NSInteger)page;
 
 - (NSData *)dataWithEPSInsideRect:(NSRect)rect;
 - (NSData *)dataWithPDFInsideRect:(NSRect)rect;

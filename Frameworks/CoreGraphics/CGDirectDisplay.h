@@ -261,6 +261,50 @@ typedef struct __CFMachPort *CFMachPortRef;
 COREGRAPHICS_EXPORT CFMachPortRef CGWindowServerCFMachPort(void); // Deprecated in 10.8 but we use it internally
 COREGRAPHICS_EXPORT CGWindowLevel CGWindowLevelForKey(CGWindowLevelKey key);
 
+// Quartz Window Services (CGWindowList)
+#ifndef kCGNullWindowID
+#define kCGNullWindowID ((CGWindowID)0)
+#endif
+
+typedef uint32_t CGWindowListOption;
+enum {
+    kCGWindowListOptionAll = 0,
+    kCGWindowListOptionOnScreenOnly = (1 << 0),
+    kCGWindowListOptionOnScreenAboveWindow = (1 << 1),
+    kCGWindowListOptionOnScreenBelowWindow = (1 << 2),
+    kCGWindowListOptionIncludingWindow = (1 << 3),
+    kCGWindowListExcludeDesktopElements = (1 << 4),
+};
+
+typedef uint32_t CGWindowImageOption;
+enum {
+    kCGWindowImageDefault = 0,
+    kCGWindowImageBoundsIgnoreFraming = (1 << 0),
+    kCGWindowImageShouldBeOpaque = (1 << 1),
+    kCGWindowImageOnlyShadows = (1 << 2),
+    kCGWindowImageBestResolution = (1 << 3),
+    kCGWindowImageNominalResolution = (1 << 4),
+};
+
+COREGRAPHICS_EXPORT CFStringRef kCGWindowBounds;
+COREGRAPHICS_EXPORT CFStringRef kCGWindowNumber;
+COREGRAPHICS_EXPORT CFStringRef kCGWindowOwnerName;
+COREGRAPHICS_EXPORT CFStringRef kCGWindowName;
+COREGRAPHICS_EXPORT CFStringRef kCGWindowLayer;
+COREGRAPHICS_EXPORT CFStringRef kCGWindowOwnerPID;
+COREGRAPHICS_EXPORT CFStringRef kCGWindowIsOnscreen;
+COREGRAPHICS_EXPORT CFStringRef kCGWindowMemoryUsage;
+COREGRAPHICS_EXPORT CFStringRef kCGWindowSharingState;
+COREGRAPHICS_EXPORT CFStringRef kCGWindowAlpha;
+COREGRAPHICS_EXPORT CFStringRef kCGWindowStoreType;
+COREGRAPHICS_EXPORT CFStringRef kCGWindowWorkspace;
+
+COREGRAPHICS_EXPORT CFArrayRef CGWindowListCopyWindowInfo(CGWindowListOption option, CGWindowID relativeToWindow);
+COREGRAPHICS_EXPORT CFArrayRef CGWindowListCreate(CGWindowListOption option, CGWindowID relativeToWindow);
+COREGRAPHICS_EXPORT CFArrayRef CGWindowListCreateDescriptionFromArray(CFArrayRef windowArray);
+COREGRAPHICS_EXPORT CGImageRef CGWindowListCreateImage(CGRect screenBounds, CGWindowListOption listOption, CGWindowID windowID, CGWindowImageOption imageOption);
+COREGRAPHICS_EXPORT CGImageRef CGWindowListCreateImageFromArray(CGRect screenBounds, CFArrayRef windowArray, CGWindowImageOption imageOption);
+
 // Display streaming
 #if __BLOCKS__
 COREGRAPHICS_EXPORT CGDisplayStreamRef CGDisplayStreamCreate(CGDirectDisplayID display, size_t outputWidth, size_t outputHeight, int32_t pixelFormat, CFDictionaryRef properties, CGDisplayStreamFrameAvailableHandler handler);

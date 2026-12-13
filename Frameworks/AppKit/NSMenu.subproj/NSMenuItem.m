@@ -159,11 +159,11 @@ THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR IMPLI
 	return _indentationLevel;
 }
 
--(int)tag {
+-(NSInteger)tag {
    return _tag;
 }
 
--(int)state {
+-(NSInteger)state {
     return _state;
 }
 
@@ -251,12 +251,12 @@ THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR IMPLI
 	_indentationLevel = indentationLevel;
 }
 
--(void)setTag:(int)tag {
-   _tag=tag;
+-(void)setTag:(NSInteger)tag {
+   _tag=(int)tag;
 }
 
--(void)setState:(int)state {
-    _state = state;
+-(void)setState:(NSInteger)state {
+    _state = (int)state;
 }
 
 -(void)setKeyEquivalent:(NSString *)keyEquivalent {

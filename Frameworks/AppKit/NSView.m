@@ -22,6 +22,8 @@ THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR IMPLI
 #import <AppKit/NSGraphics.h>
 #import <AppKit/NSGraphicsContextFunctions.h>
 #import <AppKit/NSDraggingManager.h>
+#import <AppKit/NSPasteboard.h>
+#import <AppKit/NSWorkspace.h>
 #import <AppKit/NSDragging.h>
 #import <AppKit/NSPrintOperation.h>
 #import <AppKit/NSPrintInfo.h>
@@ -548,7 +550,7 @@ static inline void buildTransformsIfNeeded(NSView *self) {
    return _autoresizesSubviews;
 }
 
--(unsigned)autoresizingMask {
+-(NSUInteger)autoresizingMask {
    return _autoresizingMask;
 }
 
@@ -556,7 +558,7 @@ static inline void buildTransformsIfNeeded(NSView *self) {
    return _focusRingType;
 }
 
--(int)tag {
+-(NSInteger)tag {
    return _tag;
 }
 
@@ -577,7 +579,7 @@ static inline void buildTransformsIfNeeded(NSView *self) {
    NSUnimplementedMethod();
 }
 
--(int)gState {
+-(NSInteger)gState {
    return 0;
 }
 
@@ -734,8 +736,8 @@ static inline void buildTransformsIfNeeded(NSView *self) {
    return toolTip;
 }
 
--viewWithTag:(int)tag {
-   int i,count=[_subviews count];
+-(id)viewWithTag:(NSInteger)tag {
+   NSUInteger i,count=[_subviews count];
 
    if(_tag==tag)
     return self;
@@ -1099,8 +1101,8 @@ static inline void buildTransformsIfNeeded(NSView *self) {
    _autoresizesSubviews=flag;
 }
 
--(void)setAutoresizingMask:(unsigned int)mask {
-   _autoresizingMask=mask;
+-(void)setAutoresizingMask:(NSUInteger)mask {
+   _autoresizingMask=(unsigned int)mask;
 }
 
 -(void)setFocusRingType:(NSFocusRingType)value {
@@ -1108,8 +1110,8 @@ static inline void buildTransformsIfNeeded(NSView *self) {
    [self setNeedsDisplay:YES];
 }
 
--(void)setTag:(int)tag {
-   _tag=tag;
+-(void)setTag:(NSInteger)tag {
+   _tag=(int)tag;
 }
 
 -(void)_setPreviousKeyView:(NSView *)previous {
@@ -2563,19 +2565,19 @@ static CGImageRef createImageForLayerContents(id contents) {
 }
 
 
--(float)widthAdjustLimit {
+-(CGFloat)widthAdjustLimit {
    return 0.5;
 }
 
--(float)heightAdjustLimit {
+-(CGFloat)heightAdjustLimit {
    return 0.5;
 }
 
--(void)adjustPageWidthNew:(float *)adjusted left:(float)left right:(float)right limit:(float)limit {
+-(void)adjustPageWidthNew:(CGFloat *)adjusted left:(CGFloat)left right:(CGFloat)right limit:(CGFloat)limit {
 // FIX, give subviews a chance
 }
 
--(void)adjustPageHeightNew:(float *)adjust top:(float)top bottom:(float)bottom limit:(float)limit {
+-(void)adjustPageHeightNew:(CGFloat *)adjust top:(CGFloat)top bottom:(CGFloat)bottom limit:(CGFloat)limit {
 // FIX, give subviews a chance
 }
 
@@ -2587,7 +2589,7 @@ static CGImageRef createImageForLayerContents(id contents) {
    return NSZeroPoint;
 }
 
--(NSRect)rectForPage:(int)page {
+-(NSRect)rectForPage:(NSInteger)page {
    return NSZeroRect;
 }
 
@@ -2629,8 +2631,19 @@ static CGImageRef createImageForLayerContents(id contents) {
 }
 
 -(BOOL)dragFile:(NSString *)path fromRect:(NSRect)rect slideBack:(BOOL)slideBack event:(NSEvent *)event {
-   NSUnimplementedMethod();
-   return NO;
+   if(path == nil || [path length] == 0)
+    return NO;
+
+   NSPasteboard *pb = [NSPasteboard pasteboardWithName:NSDragPboard];
+   [pb declareTypes:[NSArray arrayWithObjects:NSFilenamesPboardType, NSPasteboardTypeFileURL, nil] owner:nil];
+   [pb setPropertyList:[NSArray arrayWithObject:path] forType:NSFilenamesPboardType];
+
+   NSImage *icon = [[NSWorkspace sharedWorkspace] iconForFile:path];
+   if(icon == nil)
+    icon = [[[NSImage alloc] initWithSize:NSMakeSize(32, 32)] autorelease];
+
+   [self dragImage:icon at:rect.origin offset:NSZeroSize event:event pasteboard:pb source:self slideBack:slideBack];
+   return YES;
 }
 
 -(BOOL)acceptsFirstResponder {
@@ -2716,7 +2729,7 @@ static CGImageRef createImageForLayerContents(id contents) {
 }
 
 -(BOOL)prepareForDragOperation:(id <NSDraggingInfo>)sender {
-   return NO;
+   return YES;
 }
 
 -(BOOL)performDragOperation:(id <NSDraggingInfo>)sender {

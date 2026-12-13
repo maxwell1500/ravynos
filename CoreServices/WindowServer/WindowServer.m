@@ -2129,6 +2129,427 @@ static BOOL trustedLaunchPath(const char *exe) {
     [self sendInlineData:&reply length:sizeof(reply) withCode:MSG_ID_RPC toPort:msg->descriptor.name];
 }
 
+static void wsCopyCString(char *dst, size_t dstSize, NSString *str) {
+    if(dst == NULL || dstSize == 0)
+        return;
+    dst[0] = '\0';
+    if(str == nil)
+        return;
+    const char *cstr = [str UTF8String];
+    if(cstr == NULL)
+        return;
+    strncpy(dst, cstr, dstSize - 1);
+    dst[dstSize - 1] = '\0';
+}
+
+static NSString *wsBundlePathFromExePath(NSString *exePath) {
+    if(exePath == nil || [exePath length] == 0)
+        return @"";
+    NSRange appRange = [exePath rangeOfString:@".app/"];
+    if(appRange.location != NSNotFound)
+        return [exePath substringToIndex:appRange.location + 4];
+    return exePath;
+}
+
+static NSString *wsAppDisplayName(WSAppRecord *app) {
+    if(app == nil)
+        return @"";
+    if(app.name != nil && [app.name length] > 0)
+        return app.name;
+    NSString *path = wsBundlePathFromExePath(app.path);
+    if([path length] > 0) {
+        NSString *base = [[path lastPathComponent] stringByDeletingPathExtension];
+        if([base length] > 0)
+            return base;
+    }
+    if(app.bundleID != nil && [app.bundleID length] > 0) {
+        if([app.bundleID hasPrefix:@"unix."])
+            return app.bundleID;
+        NSArray *parts = [app.bundleID componentsSeparatedByString:@"."];
+        NSString *last = [parts lastObject];
+        if(last != nil && [last length] > 0)
+            return last;
+        return app.bundleID;
+    }
+    return @"";
+}
+
+static BOOL wsIsWindowOnscreen(WSWindowRecord *win) {
+    if(win == nil)
+        return NO;
+    if(win.state == HIDDEN || win.state == MINIMIZED || win.state == CLOSED)
+        return NO;
+    if(win.geometry.size.width <= 0 || win.geometry.size.height <= 0)
+        return NO;
+    return YES;
+}
+
+static void wsFillWindowInfo(struct wsRPCWindowInfo *out, WSWindowRecord *win, double screenHeight) {
+    memset(out, 0, sizeof(*out));
+    out->windowID = (uint32_t)win.number;
+    out->levelKey = (int32_t)win.level;
+    out->level = (int32_t)CGWindowLevelForKey((CGWindowLevelKey)win.level);
+    out->isOnscreen = wsIsWindowOnscreen(win) ? 1 : 0;
+    out->styleMask = (uint32_t)win.styleMask;
+    out->state = (uint32_t)win.state;
+    out->x = win.geometry.origin.x;
+    out->w = win.geometry.size.width;
+    out->h = win.geometry.size.height;
+    /* Convert bottom-left AppKit coordinates to top-left Quartz/CG coordinates. */
+    out->y = screenHeight - (win.geometry.origin.y + win.geometry.size.height);
+    out->memoryUsage = (uint64_t)win.bufSize;
+
+    WSAppRecord *owner = (win.app != nil && [win.app isKindOfClass:[WSAppRecord class]]) ?
+        (WSAppRecord *)win.app : nil;
+    if(owner != nil) {
+        out->pid = (int32_t)[owner pid];
+        wsCopyCString(out->ownerName, sizeof(out->ownerName), wsAppDisplayName(owner));
+        wsCopyCString(out->bundleID, sizeof(out->bundleID), owner.bundleID);
+    } else {
+        out->pid = 0;
+        wsCopyCString(out->ownerName, sizeof(out->ownerName), @"WindowServer");
+        wsCopyCString(out->bundleID, sizeof(out->bundleID), @"com.ravynos.WindowServer");
+    }
+    wsCopyCString(out->title, sizeof(out->title), win.title);
+}
+
+-(void)rpcWindowListQuery:(PortMessage *)msg {
+    if(msg->msgh_descriptor_count == 0 || msg->descriptor.name == MACH_PORT_NULL)
+        return;
+
+    struct wsRPCWindowListRequest req;
+    memset(&req, 0, sizeof(req));
+    if(msg->len >= sizeof(req))
+        memcpy(&req, msg->data, sizeof(req));
+
+    uint32_t maxOut = req.maxWindows;
+    if(maxOut == 0 || maxOut > WS_MAX_WINDOW_LIST_ENTRIES)
+        maxOut = WS_MAX_WINDOW_LIST_ENTRIES;
+
+    BOOL optOnScreenOnly = (req.option & kCGWindowListOptionOnScreenOnly) != 0;
+    BOOL optAbove = (req.option & kCGWindowListOptionOnScreenAboveWindow) != 0;
+    BOOL optBelow = (req.option & kCGWindowListOptionOnScreenBelowWindow) != 0;
+    BOOL optInclude = (req.option & kCGWindowListOptionIncludingWindow) != 0;
+    BOOL optExcludeDesktop = (req.option & kCGWindowListExcludeDesktopElements) != 0;
+
+    struct wsRPCWindowInfo *entries = calloc(maxOut, sizeof(struct wsRPCWindowInfo));
+    uint32_t outCount = 0;
+    uint32_t totalCount = 0;
+
+    if(entries != NULL) {
+        pthread_mutex_lock(&renderLock);
+        double screenHeight = _geometry.size.height;
+        if(screenHeight <= 0 && fb != nil)
+            screenHeight = [fb geometry].size.height;
+
+        /* Walk in front-to-back compositor order: highest level down, last window down. */
+        NSMutableArray *ordered = [NSMutableArray array];
+        for(int lvl = kCGNumReservedWindowLevels - 1; lvl >= 0; --lvl) {
+            NSArray *wins = _windows[lvl];
+            for(NSInteger i = (NSInteger)[wins count] - 1; i >= 0; --i) {
+                WSWindowRecord *win = [wins objectAtIndex:(NSUInteger)i];
+                if(optExcludeDesktop && win.level <= kCGBackstopMenuLevelKey)
+                    continue;
+                [ordered addObject:win];
+            }
+        }
+
+        NSInteger orderedCount = (NSInteger)[ordered count];
+        NSInteger relIdx = -1;
+        if(req.relativeToWindow != 0) {
+            for(NSInteger idx = 0; idx < orderedCount; ++idx) {
+                WSWindowRecord *win = [ordered objectAtIndex:(NSUInteger)idx];
+                if((uint32_t)win.number == req.relativeToWindow) {
+                    relIdx = idx;
+                    break;
+                }
+            }
+        }
+
+        for(NSInteger idx = 0; idx < orderedCount; ++idx) {
+            WSWindowRecord *win = [ordered objectAtIndex:(NSUInteger)idx];
+            BOOL onscreen = wsIsWindowOnscreen(win);
+            BOOL keep = NO;
+
+            if(!optOnScreenOnly && !optAbove && !optBelow) {
+                if(optInclude && req.relativeToWindow != 0)
+                    keep = ((uint32_t)win.number == req.relativeToWindow);
+                else
+                    keep = YES;
+            } else if(optOnScreenOnly && !optAbove && !optBelow) {
+                keep = onscreen || (optInclude && req.relativeToWindow != 0 &&
+                                    (uint32_t)win.number == req.relativeToWindow);
+            } else {
+                if(req.relativeToWindow == 0) {
+                    keep = onscreen;
+                } else if(relIdx >= 0) {
+                    if(idx < relIdx)
+                        keep = optAbove && onscreen;
+                    else if(idx == relIdx)
+                        keep = optInclude && onscreen;
+                    else
+                        keep = optBelow && onscreen;
+                }
+            }
+
+            if(!keep)
+                continue;
+
+            totalCount++;
+            if(outCount < maxOut) {
+                wsFillWindowInfo(&entries[outCount], win, screenHeight);
+                outCount++;
+            }
+        }
+        pthread_mutex_unlock(&renderLock);
+    }
+
+    size_t replySize = sizeof(struct wsRPCWindowListReplyHeader) +
+        (size_t)outCount * sizeof(struct wsRPCWindowInfo);
+    uint8_t *replyBuf = calloc(1, replySize);
+    if(replyBuf != NULL) {
+        struct wsRPCWindowListReplyHeader *hdr = (struct wsRPCWindowListReplyHeader *)replyBuf;
+        hdr->code = kWSWindowListQuery;
+        hdr->len = (uint32_t)(replySize - sizeof(struct wsRPCBase));
+        hdr->count = outCount;
+        hdr->totalCount = totalCount;
+        if(outCount > 0 && entries != NULL) {
+            memcpy(replyBuf + sizeof(struct wsRPCWindowListReplyHeader),
+                   entries, (size_t)outCount * sizeof(struct wsRPCWindowInfo));
+        }
+        [self sendInlineData:replyBuf length:(int)replySize withCode:MSG_ID_RPC toPort:msg->descriptor.name];
+        free(replyBuf);
+    }
+    free(entries);
+}
+
+-(void)rpcRunningAppsQuery:(PortMessage *)msg {
+    if(msg->msgh_descriptor_count == 0 || msg->descriptor.name == MACH_PORT_NULL)
+        return;
+
+    struct wsRPCRunningAppsRequest req;
+    memset(&req, 0, sizeof(req));
+    if(msg->len >= sizeof(req))
+        memcpy(&req, msg->data, sizeof(req));
+
+    uint32_t maxOut = req.maxApps;
+    if(maxOut == 0 || maxOut > WS_MAX_RUNNING_APPS)
+        maxOut = WS_MAX_RUNNING_APPS;
+
+    struct wsRPCRunningAppInfo *entries = calloc(maxOut, sizeof(struct wsRPCRunningAppInfo));
+    uint32_t outCount = 0;
+
+    if(entries != NULL) {
+        NSArray *allApps = [pidApps allValues];
+        NSUInteger n = [allApps count];
+        for(NSUInteger i = 0; i < n && outCount < maxOut; ++i) {
+            id obj = [allApps objectAtIndex:i];
+            if(![obj isKindOfClass:[WSAppRecord class]])
+                continue;
+            WSAppRecord *app = (WSAppRecord *)obj;
+            if([app pid] <= 0)
+                continue;
+            BOOL isBg = ([app skipSwitcher] ||
+                         [[app bundleID] isEqualToString:@"com.ravynos.LoginWindow"]);
+            if(!req.includeBackground && isBg)
+                continue;
+
+            struct wsRPCRunningAppInfo *e = &entries[outCount++];
+            e->pid = (int32_t)[app pid];
+            e->isActive = (app == curApp) ? 1 : 0;
+            e->isBackground = isBg ? 1 : 0;
+            wsCopyCString(e->bundleID, sizeof(e->bundleID), app.bundleID);
+            wsCopyCString(e->name, sizeof(e->name), wsAppDisplayName(app));
+            wsCopyCString(e->path, sizeof(e->path), wsBundlePathFromExePath(app.path));
+        }
+    }
+
+    size_t replySize = sizeof(struct wsRPCRunningAppsReplyHeader) +
+        (size_t)outCount * sizeof(struct wsRPCRunningAppInfo);
+    uint8_t *replyBuf = calloc(1, replySize);
+    if(replyBuf != NULL) {
+        struct wsRPCRunningAppsReplyHeader *hdr = (struct wsRPCRunningAppsReplyHeader *)replyBuf;
+        hdr->code = kWSRunningAppsQuery;
+        hdr->len = (uint32_t)(replySize - sizeof(struct wsRPCBase));
+        hdr->count = outCount;
+        if(curApp != nil && [curApp isKindOfClass:[WSAppRecord class]] && [curApp pid] > 0) {
+            hdr->activePID = (int32_t)[curApp pid];
+            wsCopyCString(hdr->activeBundleID, sizeof(hdr->activeBundleID), curApp.bundleID);
+            wsCopyCString(hdr->activeName, sizeof(hdr->activeName), wsAppDisplayName(curApp));
+            wsCopyCString(hdr->activePath, sizeof(hdr->activePath), wsBundlePathFromExePath(curApp.path));
+        }
+        if(outCount > 0 && entries != NULL) {
+            memcpy(replyBuf + sizeof(struct wsRPCRunningAppsReplyHeader),
+                   entries, (size_t)outCount * sizeof(struct wsRPCRunningAppInfo));
+        }
+        [self sendInlineData:replyBuf length:(int)replySize withCode:MSG_ID_RPC toPort:msg->descriptor.name];
+        free(replyBuf);
+    }
+    free(entries);
+}
+
+-(void)rpcWindowListCreateImage:(PortMessage *)msg {
+    if(msg->msgh_descriptor_count == 0 || msg->descriptor.name == MACH_PORT_NULL)
+        return;
+
+    struct wsRPCWindowListImageReply reply;
+    memset(&reply, 0, sizeof(reply));
+    reply.code = kWSWindowListCreateImage;
+    reply.len = sizeof(reply) - sizeof(struct wsRPCBase);
+
+    size_t minReqSize = offsetof(struct wsRPCWindowListImageRequest, windowIDs);
+    if(msg->len < minReqSize) {
+        [self sendInlineData:&reply length:sizeof(reply) withCode:MSG_ID_RPC toPort:msg->descriptor.name];
+        return;
+    }
+
+    struct wsRPCWindowListImageRequest req;
+    memset(&req, 0, sizeof(req));
+    size_t copyBytes = msg->len;
+    if(copyBytes > sizeof(req))
+        copyBytes = sizeof(req);
+    memcpy(&req, msg->data, copyBytes);
+
+    uint32_t reqCount = req.windowCount;
+    if(reqCount > WS_IMAGE_MAX_WINDOWS)
+        reqCount = WS_IMAGE_MAX_WINDOWS;
+    size_t maxAvailIDs = (copyBytes - minReqSize) / sizeof(uint32_t);
+    if(reqCount > (uint32_t)maxAvailIDs)
+        reqCount = (uint32_t)maxAvailIDs;
+
+    if(reqCount > 0) {
+        pthread_mutex_lock(&renderLock);
+        double sw = _geometry.size.width;
+        double sh = _geometry.size.height;
+        if((sw <= 0 || sh <= 0) && fb != nil) {
+            NSRect fbg = [fb geometry];
+            sw = fbg.size.width;
+            sh = fbg.size.height;
+        }
+
+        WSWindowRecord *matched[WS_IMAGE_MAX_WINDOWS];
+        uint32_t matchCount = 0;
+
+        for(uint32_t k = 0; k < reqCount; ++k) {
+            uint32_t wid = req.windowIDs[k];
+            if(wid == 0)
+                continue;
+            WSWindowRecord *found = nil;
+            for(int lvl = kCGNumReservedWindowLevels - 1; lvl >= 0 && found == nil; --lvl) {
+                NSArray *wins = _windows[lvl];
+                NSUInteger cnt = [wins count];
+                for(NSUInteger idx = 0; idx < cnt; ++idx) {
+                    WSWindowRecord *w = [wins objectAtIndex:idx];
+                    if((uint32_t)w.number == wid) {
+                        found = w;
+                        break;
+                    }
+                }
+            }
+            if(found == nil || found.state == CLOSED)
+                continue;
+            if(found.surface == NULL || found.surfaceBuf == NULL)
+                continue;
+            if(found.geometry.size.width <= 0 || found.geometry.size.height <= 0)
+                continue;
+            matched[matchCount++] = found;
+        }
+
+        if(matchCount > 0 && sh > 0) {
+            CGRect capRect = CGRectZero;
+            BOOL validRect = NO;
+
+            if(req.isNullRect) {
+                for(uint32_t k = 0; k < matchCount; ++k) {
+                    WSWindowRecord *w = matched[k];
+                    double wx = w.geometry.origin.x;
+                    double wy = sh - (w.geometry.origin.y + w.geometry.size.height);
+                    double ww = w.geometry.size.width;
+                    double wh = w.geometry.size.height;
+                    CGRect wr = CGRectMake(wx, wy, ww, wh);
+                    capRect = (k == 0) ? wr : CGRectUnion(capRect, wr);
+                }
+                validRect = YES;
+            } else if(req.isInfiniteRect) {
+                if(sw > 0 && sh > 0) {
+                    capRect = CGRectMake(0, 0, sw, sh);
+                    validRect = YES;
+                }
+            } else if(req.w > 0 && req.h > 0) {
+                capRect = CGRectMake(req.x, req.y, req.w, req.h);
+                validRect = YES;
+            }
+
+            if(validRect) {
+                int ix = (int)floor(capRect.origin.x);
+                int iy = (int)floor(capRect.origin.y);
+                int ix2 = (int)ceil(capRect.origin.x + capRect.size.width);
+                int iy2 = (int)ceil(capRect.origin.y + capRect.size.height);
+                int iw = ix2 - ix;
+                int ih = iy2 - iy;
+
+                if(iw > 0 && ih > 0 && iw <= 8192 && ih <= 8192) {
+                    int bpr = iw * 4;
+                    size_t imglen = (size_t)bpr * (size_t)ih;
+                    int shmid = shmget(IPC_PRIVATE, imglen, IPC_CREAT | 0666);
+                    if(shmid < 0) {
+                        int64_t max = ((int64_t)imglen + 0xfff) & ~0xfffULL;
+                        if(max < 64 * 1024 * 1024) max = 64 * 1024 * 1024;
+                        int64_t all = (max * 2) / 4096;
+                        sysctlbyname("kern.sysv.shmmax", NULL, NULL, &max, sizeof(max));
+                        sysctlbyname("kern.sysv.shmall", NULL, NULL, &all, sizeof(all));
+                        shmid = shmget(IPC_PRIVATE, imglen, IPC_CREAT | 0666);
+                    }
+
+                    if(shmid >= 0) {
+                        uint8_t *p = shmat(shmid, NULL, 0);
+                        if(p == NULL || p == (uint8_t *)-1) {
+                            shmctl(shmid, IPC_RMID, NULL);
+                        } else {
+                            memset(p, 0, imglen);
+                            {
+                                O2Context_builtin *capCtx = [[O2Context_builtin alloc]
+                                    initWithBytes:p width:(size_t)iw height:(size_t)ih
+                                    bitsPerComponent:8 bytesPerRow:(size_t)bpr
+                                    colorSpace:(__bridge O2ColorSpaceRef)[fb colorSpace]
+                                    bitmapInfo:kCGBitmapByteOrderDefault | kCGImageAlphaPremultipliedFirst
+                                    releaseCallback:NULL releaseInfo:NULL];
+                                if(capCtx != nil) {
+                                    if(req.imageOption & kCGWindowImageShouldBeOpaque) {
+                                        O2ContextSetRGBFillColor(capCtx, 0.0f, 0.0f, 0.0f, 1.0f);
+                                        O2ContextFillRect(capCtx, (O2Rect)NSMakeRect(0, 0, iw, ih));
+                                    }
+                                    if(!(req.imageOption & kCGWindowImageOnlyShadows)) {
+                                        double capBottom = sh - ((double)iy + (double)ih);
+                                        for(int k = (int)matchCount - 1; k >= 0; --k) {
+                                            WSWindowRecord *w = matched[k];
+                                            NSRect dst = NSMakeRect(
+                                                w.geometry.origin.x - (double)ix,
+                                                w.geometry.origin.y - capBottom,
+                                                w.geometry.size.width,
+                                                w.geometry.size.height);
+                                            [capCtx drawImage:w.surface inRect:dst];
+                                        }
+                                    }
+                                    capCtx = nil;
+                                }
+                            }
+                            shmdt(p);
+                            reply.shmidPlusOne = (uint32_t)(shmid + 1);
+                            reply.width = (uint32_t)iw;
+                            reply.height = (uint32_t)ih;
+                            reply.bytesPerRow = (uint32_t)bpr;
+                        }
+                    }
+                }
+            }
+        }
+        pthread_mutex_unlock(&renderLock);
+    }
+
+    [self sendInlineData:&reply length:sizeof(reply) withCode:MSG_ID_RPC toPort:msg->descriptor.name];
+}
+
 // Configuring Displays
 -(void)rpcCompleteDisplayConfiguration:(PortMessage *)msg {
     struct _CGDisplayConfigInner *inner = (struct _CGDisplayConfigInner *)msg->data;
@@ -3048,6 +3469,9 @@ static BOOL trustedLaunchPath(const char *exe) {
                     case kWSApplicationList: [self rpcApplicationList:&msg.portMsg]; break;
                     case kWSDragHitTest: [self rpcDragHitTest:&msg.portMsg]; break;
                     case kWSRequestCapture: [self rpcRequestCapture:&msg.portMsg]; break;
+                    case kWSWindowListQuery: [self rpcWindowListQuery:&msg.portMsg]; break;
+                    case kWSRunningAppsQuery: [self rpcRunningAppsQuery:&msg.portMsg]; break;
+                    case kWSWindowListCreateImage: [self rpcWindowListCreateImage:&msg.portMsg]; break;
                 }
                 pthread_mutex_unlock(&appsLock);
                 break;

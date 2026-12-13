@@ -208,6 +208,17 @@ CGWindowKeysInit(void)
 #import <Onyx2D/O2ColorSpace.h>
 #import <Onyx2D/O2Color.h>
 #import <Onyx2D/O2MutablePath.h>
+#include <mach/mach.h>
+#include <sys/ipc.h>
+#include <sys/shm.h>
+#include <stddef.h>
+#include <stdlib.h>
+#include <string.h>
+#include <math.h>
+#import <WindowServer/message.h>
+#import <WindowServer/rpc.h>
+
+extern kern_return_t _windowServerRPC(void *data, size_t len, void *replyBuf, int *replyLen);
 
 typedef void (*CGBitmapContextReleaseDataCallback)(void *releaseInfo, void *data);
 
@@ -360,38 +371,297 @@ CFTypeID CGDataProviderGetTypeID(void) { return 0; }
 CFTypeID CGImageGetTypeID(void) { return 0; }
 CFTypeID CGPathGetTypeID(void) { return 0; }
 
+static CFDictionaryRef __CGCreateRectDictionary(CGRect rect) {
+	CFMutableDictionaryRef dict = CFDictionaryCreateMutable(kCFAllocatorDefault, 4,
+	    &kCFTypeDictionaryKeyCallBacks, &kCFTypeDictionaryValueCallBacks);
+	if (dict == NULL)
+		return NULL;
+	double vals[4] = { rect.origin.x, rect.origin.y, rect.size.width, rect.size.height };
+	CFStringRef keys[4] = { CFSTR("X"), CFSTR("Y"), CFSTR("Width"), CFSTR("Height") };
+	for (int i = 0; i < 4; i++) {
+		CFNumberRef num = CFNumberCreate(kCFAllocatorDefault, kCFNumberDoubleType, &vals[i]);
+		if (num != NULL) {
+			CFDictionarySetValue(dict, keys[i], num);
+			CFRelease(num);
+		}
+	}
+	return dict;
+}
+
+static void __CGSetDictInt32(CFMutableDictionaryRef dict, CFStringRef key, int32_t value) {
+	if (key == NULL)
+		return;
+	CFNumberRef num = CFNumberCreate(kCFAllocatorDefault, kCFNumberSInt32Type, &value);
+	if (num != NULL) {
+		CFDictionarySetValue(dict, key, num);
+		CFRelease(num);
+	}
+}
+
+static void __CGSetDictInt64(CFMutableDictionaryRef dict, CFStringRef key, int64_t value) {
+	if (key == NULL)
+		return;
+	CFNumberRef num = CFNumberCreate(kCFAllocatorDefault, kCFNumberSInt64Type, &value);
+	if (num != NULL) {
+		CFDictionarySetValue(dict, key, num);
+		CFRelease(num);
+	}
+}
+
+static void __CGSetDictDouble(CFMutableDictionaryRef dict, CFStringRef key, double value) {
+	if (key == NULL)
+		return;
+	CFNumberRef num = CFNumberCreate(kCFAllocatorDefault, kCFNumberDoubleType, &value);
+	if (num != NULL) {
+		CFDictionarySetValue(dict, key, num);
+		CFRelease(num);
+	}
+}
+
+static void __CGSetDictCString(CFMutableDictionaryRef dict, CFStringRef key, const char *cstr) {
+	if (key == NULL)
+		return;
+	CFStringRef str = NULL;
+	if (cstr != NULL && cstr[0] != '\0')
+		str = CFStringCreateWithCString(kCFAllocatorDefault, cstr, kCFStringEncodingUTF8);
+	if (str == NULL)
+		str = (CFStringRef)CFRetain(CFSTR(""));
+	CFDictionarySetValue(dict, key, str);
+	CFRelease(str);
+}
+
+static CFDictionaryRef __CGCreateWindowInfoDictionary(const struct wsRPCWindowInfo *info) {
+	CGWindowKeysInit();
+	CFMutableDictionaryRef dict = CFDictionaryCreateMutable(kCFAllocatorDefault, 12,
+	    &kCFTypeDictionaryKeyCallBacks, &kCFTypeDictionaryValueCallBacks);
+	if (dict == NULL)
+		return NULL;
+
+	__CGSetDictInt64(dict, kCGWindowNumber, (int64_t)info->windowID);
+	__CGSetDictInt32(dict, kCGWindowOwnerPID, info->pid);
+	__CGSetDictCString(dict, kCGWindowOwnerName,
+	    info->ownerName[0] != '\0' ? info->ownerName : info->bundleID);
+	__CGSetDictCString(dict, kCGWindowName, info->title);
+	__CGSetDictInt32(dict, kCGWindowLayer, info->level);
+	if (kCGWindowIsOnscreen != NULL)
+		CFDictionarySetValue(dict, kCGWindowIsOnscreen,
+		    info->isOnscreen ? kCFBooleanTrue : kCFBooleanFalse);
+	__CGSetDictDouble(dict, kCGWindowAlpha, info->isOnscreen ? 1.0 : 0.0);
+	__CGSetDictInt64(dict, kCGWindowMemoryUsage, (int64_t)info->memoryUsage);
+	__CGSetDictInt32(dict, kCGWindowStoreType, CGSBackingStoreBuffered);
+	__CGSetDictInt32(dict, kCGWindowSharingState, 1);
+
+	CFDictionaryRef boundsDict = __CGCreateRectDictionary(
+	    CGRectMake(info->x, info->y, info->w, info->h));
+	if (boundsDict != NULL) {
+		if (kCGWindowBounds != NULL)
+			CFDictionarySetValue(dict, kCGWindowBounds, boundsDict);
+		CFRelease(boundsDict);
+	}
+	return dict;
+}
+
+static bool __CGFetchWindowList(uint32_t option, uint32_t relativeToWindow,
+    void **outReplyBuf, const struct wsRPCWindowInfo **outEntries, uint32_t *outCount) {
+	*outReplyBuf = NULL;
+	*outEntries = NULL;
+	*outCount = 0;
+
+	int replyCap = (int)(sizeof(struct wsRPCWindowListReplyHeader) +
+	    WS_MAX_WINDOW_LIST_ENTRIES * sizeof(struct wsRPCWindowInfo));
+	uint8_t *replyBuf = (uint8_t *)malloc((size_t)replyCap);
+	if (replyBuf == NULL)
+		return false;
+
+	struct wsRPCWindowListRequest req;
+	memset(&req, 0, sizeof(req));
+	req.code = kWSWindowListQuery;
+	req.len = sizeof(req) - sizeof(struct wsRPCBase);
+	req.option = option;
+	req.relativeToWindow = relativeToWindow;
+	req.maxWindows = WS_MAX_WINDOW_LIST_ENTRIES;
+
+	int replyLen = replyCap;
+	kern_return_t ret = _windowServerRPC(&req, sizeof(req), replyBuf, &replyLen);
+	if (ret != KERN_SUCCESS || replyLen < (int)sizeof(struct wsRPCWindowListReplyHeader)) {
+		free(replyBuf);
+		return false;
+	}
+
+	const struct wsRPCWindowListReplyHeader *hdr =
+	    (const struct wsRPCWindowListReplyHeader *)replyBuf;
+	uint32_t avail = (uint32_t)((replyLen - (int)sizeof(struct wsRPCWindowListReplyHeader)) /
+	    (int)sizeof(struct wsRPCWindowInfo));
+	uint32_t count = hdr->count;
+	if (count > avail)
+		count = avail;
+
+	*outReplyBuf = replyBuf;
+	*outEntries = (const struct wsRPCWindowInfo *)(replyBuf + sizeof(struct wsRPCWindowListReplyHeader));
+	*outCount = count;
+	return true;
+}
+
 CFArrayRef CGWindowListCopyWindowInfo(uint32_t option, uint32_t relativeToWindow) {
-	(void)option;
-	(void)relativeToWindow;
-	return CFArrayCreate(NULL, NULL, 0, &kCFTypeArrayCallBacks);
+	void *replyBuf = NULL;
+	const struct wsRPCWindowInfo *entries = NULL;
+	uint32_t count = 0;
+
+	if (!__CGFetchWindowList(option, relativeToWindow, &replyBuf, &entries, &count))
+		return CFArrayCreate(kCFAllocatorDefault, NULL, 0, &kCFTypeArrayCallBacks);
+
+	CFMutableArrayRef result = CFArrayCreateMutable(kCFAllocatorDefault, (CFIndex)count,
+	    &kCFTypeArrayCallBacks);
+	if (result != NULL) {
+		for (uint32_t i = 0; i < count; i++) {
+			CFDictionaryRef info = __CGCreateWindowInfoDictionary(&entries[i]);
+			if (info != NULL) {
+				CFArrayAppendValue(result, info);
+				CFRelease(info);
+			}
+		}
+	}
+	free(replyBuf);
+	return result ? result : CFArrayCreate(kCFAllocatorDefault, NULL, 0, &kCFTypeArrayCallBacks);
 }
 
 CFArrayRef CGWindowListCreate(uint32_t option, uint32_t relativeToWindow) {
-	(void)option;
-	(void)relativeToWindow;
-	return CFArrayCreate(NULL, NULL, 0, NULL);
+	void *replyBuf = NULL;
+	const struct wsRPCWindowInfo *entries = NULL;
+	uint32_t count = 0;
+
+	if (!__CGFetchWindowList(option, relativeToWindow, &replyBuf, &entries, &count) || count == 0) {
+		free(replyBuf);
+		return CFArrayCreate(kCFAllocatorDefault, NULL, 0, NULL);
+	}
+
+	const void **values = (const void **)malloc(sizeof(const void *) * count);
+	if (values == NULL) {
+		free(replyBuf);
+		return CFArrayCreate(kCFAllocatorDefault, NULL, 0, NULL);
+	}
+	for (uint32_t i = 0; i < count; i++)
+		values[i] = (const void *)(uintptr_t)entries[i].windowID;
+
+	CFArrayRef result = CFArrayCreate(kCFAllocatorDefault, values, (CFIndex)count, NULL);
+	free(values);
+	free(replyBuf);
+	return result ? result : CFArrayCreate(kCFAllocatorDefault, NULL, 0, NULL);
 }
 
 CFArrayRef CGWindowListCreateDescriptionFromArray(CFArrayRef windowArray) {
-	(void)windowArray;
-	return CFArrayCreate(NULL, NULL, 0, &kCFTypeArrayCallBacks);
+	if (windowArray == NULL)
+		return CFArrayCreate(kCFAllocatorDefault, NULL, 0, &kCFTypeArrayCallBacks);
+
+	CFIndex reqCount = CFArrayGetCount(windowArray);
+	if (reqCount <= 0)
+		return CFArrayCreate(kCFAllocatorDefault, NULL, 0, &kCFTypeArrayCallBacks);
+
+	void *replyBuf = NULL;
+	const struct wsRPCWindowInfo *entries = NULL;
+	uint32_t count = 0;
+	if (!__CGFetchWindowList(kCGWindowListOptionAll, kCGNullWindowID, &replyBuf, &entries, &count))
+		return CFArrayCreate(kCFAllocatorDefault, NULL, 0, &kCFTypeArrayCallBacks);
+
+	CFMutableArrayRef result = CFArrayCreateMutable(kCFAllocatorDefault, reqCount,
+	    &kCFTypeArrayCallBacks);
+	if (result != NULL) {
+		for (CFIndex i = 0; i < reqCount; i++) {
+			uint32_t wid = (uint32_t)(uintptr_t)CFArrayGetValueAtIndex(windowArray, i);
+			for (uint32_t j = 0; j < count; j++) {
+				if (entries[j].windowID == wid) {
+					CFDictionaryRef info = __CGCreateWindowInfoDictionary(&entries[j]);
+					if (info != NULL) {
+						CFArrayAppendValue(result, info);
+						CFRelease(info);
+					}
+					break;
+				}
+			}
+		}
+	}
+	free(replyBuf);
+	return result ? result : CFArrayCreate(kCFAllocatorDefault, NULL, 0, &kCFTypeArrayCallBacks);
 }
 
 CGImageRef CGWindowListCreateImage(CGRect screenBounds, uint32_t listOption,
     uint32_t windowID, uint32_t imageOption) {
-	(void)screenBounds;
-	(void)listOption;
-	(void)windowID;
-	(void)imageOption;
-	return NULL;
+	CFArrayRef list = CGWindowListCreate(listOption, windowID);
+	if (list == NULL)
+		return NULL;
+	if (CFArrayGetCount(list) == 0) {
+		CFRelease(list);
+		return NULL;
+	}
+	CGImageRef img = CGWindowListCreateImageFromArray(screenBounds, list, imageOption);
+	CFRelease(list);
+	return img;
 }
 
 CGImageRef CGWindowListCreateImageFromArray(CGRect screenBounds,
     CFArrayRef windowArray, uint32_t imageOption) {
-	(void)screenBounds;
-	(void)windowArray;
-	(void)imageOption;
-	return NULL;
+	if (windowArray == NULL)
+		return NULL;
+
+	CFIndex reqCount = CFArrayGetCount(windowArray);
+	if (reqCount <= 0)
+		return NULL;
+
+	bool isNull = CGRectIsNull(screenBounds);
+	bool isInf = (!isNull) && (CGRectIsInfinite(screenBounds) ||
+	    screenBounds.size.width > 16384.0 || screenBounds.size.height > 16384.0 ||
+	    screenBounds.origin.x < -16384.0 || screenBounds.origin.y < -16384.0);
+	if (!isNull && !isInf && (screenBounds.size.width <= 0.0 || screenBounds.size.height <= 0.0))
+		return NULL;
+
+	struct wsRPCWindowListImageRequest req;
+	memset(&req, 0, sizeof(req));
+	req.code = kWSWindowListCreateImage;
+	req.x = screenBounds.origin.x;
+	req.y = screenBounds.origin.y;
+	req.w = screenBounds.size.width;
+	req.h = screenBounds.size.height;
+	req.isNullRect = isNull ? 1 : 0;
+	req.isInfiniteRect = isInf ? 1 : 0;
+	req.imageOption = imageOption;
+
+	for (CFIndex i = 0; i < reqCount && req.windowCount < WS_IMAGE_MAX_WINDOWS; i++) {
+		uint32_t wid = (uint32_t)(uintptr_t)CFArrayGetValueAtIndex(windowArray, i);
+		if (wid != 0)
+			req.windowIDs[req.windowCount++] = wid;
+	}
+	if (req.windowCount == 0)
+		return NULL;
+
+	size_t reqSize = offsetof(struct wsRPCWindowListImageRequest, windowIDs) +
+	    (size_t)req.windowCount * sizeof(uint32_t);
+	req.len = (uint32_t)(reqSize - sizeof(struct wsRPCBase));
+
+	struct wsRPCWindowListImageReply reply;
+	memset(&reply, 0, sizeof(reply));
+	int replyLen = (int)sizeof(reply);
+	if (_windowServerRPC(&req, reqSize, &reply, &replyLen) != KERN_SUCCESS ||
+	    replyLen < (int)sizeof(reply) ||
+	    reply.shmidPlusOne == 0 || reply.width == 0 || reply.height == 0)
+		return NULL;
+
+	int shmid = (int)(reply.shmidPlusOne - 1);
+	void *pixels = shmat(shmid, NULL, 0);
+	CGImageRef img = NULL;
+	if (pixels != NULL && pixels != (void *)-1) {
+		size_t bpr = reply.bytesPerRow ? (size_t)reply.bytesPerRow : (size_t)reply.width * 4;
+		CGColorSpaceRef space = CGColorSpaceCreateDeviceRGB();
+		CGContextRef ctx = CGBitmapContextCreate(pixels, reply.width, reply.height,
+		    8, bpr, space, kCGImageAlphaPremultipliedFirst);
+		CGColorSpaceRelease(space);
+		if (ctx != NULL) {
+			img = CGBitmapContextCreateImage(ctx);
+			CGContextRelease(ctx);
+		}
+		shmdt(pixels);
+	}
+	shmctl(shmid, IPC_RMID, NULL);
+	return img;
 }
 
 uint32_t _CGSDefaultConnection(void) { return 0; }

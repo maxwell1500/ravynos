@@ -7,7 +7,19 @@
  * chrome through Onyx2D/WindowServer.  The trampoline logs once and returns
  * zero; it never claims a draw happened.
  */
+#include <stddef.h>
 #include <stdio.h>
+
+typedef struct {
+	struct {
+		double x;
+		double y;
+	} origin;
+	struct {
+		double width;
+		double height;
+	} size;
+} CoreUIRect;
 
 static void
 coreui_unimplemented(const char *name)
@@ -21,7 +33,13 @@ coreui_unimplemented(const char *name)
 }
 
 void
-CUIDraw(void)
+CUIDraw(void *renderer, CoreUIRect rect, void *context, const void *options, void **result)
 {
+	(void)renderer;
+	(void)rect;
+	(void)context;
+	(void)options;
+	if (result != NULL)
+		*result = NULL;
 	coreui_unimplemented("CUIDraw");
 }

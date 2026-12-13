@@ -21,6 +21,9 @@ THE SOFTWARE. */
 #import <AppKit/NSPasteboard.h>
 #import <AppKit/NSDisplay.h>
 #import <AppKit/NSRaise.h>
+#import <AppKit/NSBitmapImageRep.h>
+#import <AppKit/NSImage.h>
+#import <AppKit/NSAttributedString.h>
 
 #include <fcntl.h>
 #include <sys/file.h>
@@ -96,6 +99,14 @@ static NSString *_canonicalType(NSString *type) {
         return NSPasteboardTypePDF;
     if([type isEqualToString:@"NSURLPboardType"])
         return NSPasteboardTypeFileURL;
+    if([type isEqualToString:@"NSColorPboardType"])
+        return NSPasteboardTypeColor;
+    if([type isEqualToString:@"NSFontPboardType"])
+        return NSPasteboardTypeFont;
+    if([type isEqualToString:@"NSRulerPboardType"])
+        return NSPasteboardTypeRuler;
+    if([type isEqualToString:@"NSTabularTextPboardType"])
+        return NSPasteboardTypeTabularText;
 
     return type;
 }
@@ -116,8 +127,45 @@ static NSArray *_legacyAliases(NSString *canonical) {
         return [NSArray arrayWithObjects:NSPDFPboardType, nil];
     if([canonical isEqualToString:NSPasteboardTypeFileURL])
         return [NSArray arrayWithObjects:NSURLPboardType, nil];
+    if([canonical isEqualToString:NSPasteboardTypeColor])
+        return [NSArray arrayWithObjects:NSColorPboardType, nil];
+    if([canonical isEqualToString:NSPasteboardTypeFont])
+        return [NSArray arrayWithObjects:NSFontPboardType, nil];
+    if([canonical isEqualToString:NSPasteboardTypeRuler])
+        return [NSArray arrayWithObjects:NSRulerPboardType, nil];
+    if([canonical isEqualToString:NSPasteboardTypeTabularText])
+        return [NSArray arrayWithObjects:NSTabularTextPboardType, nil];
 
     return [NSArray array];
+}
+
+static void _appendUniqueType(NSMutableArray *array, NSString *type) {
+    if(type != nil && ![array containsObject:type])
+        [array addObject:type];
+}
+
+static void _appendCanonicalAndBridgedTypes(NSMutableArray *result, NSString *canonical) {
+    if(canonical == nil)
+        return;
+
+    _appendUniqueType(result, canonical);
+    for(NSString *alias in _legacyAliases(canonical))
+        _appendUniqueType(result, alias);
+
+    if([canonical isEqualToString:NSPasteboardTypeFileURL]) {
+        _appendUniqueType(result, NSFilenamesPboardType);
+    } else if([canonical isEqualToString:NSFilenamesPboardType]) {
+        _appendUniqueType(result, NSPasteboardTypeFileURL);
+        _appendUniqueType(result, NSURLPboardType);
+    } else if([canonical isEqualToString:NSPasteboardTypeTIFF]) {
+        _appendUniqueType(result, NSPasteboardTypePNG);
+        for(NSString *alias in _legacyAliases(NSPasteboardTypePNG))
+            _appendUniqueType(result, alias);
+    } else if([canonical isEqualToString:NSPasteboardTypePNG]) {
+        _appendUniqueType(result, NSPasteboardTypeTIFF);
+        for(NSString *alias in _legacyAliases(NSPasteboardTypeTIFF))
+            _appendUniqueType(result, alias);
+    }
 }
 
 @interface NSPasteboard ()
@@ -295,16 +343,16 @@ static NSArray *_legacyAliases(NSString *canonical) {
 /* Public interface                                                    */
 /* ------------------------------------------------------------------ */
 
--(int)changeCount {
+-(NSInteger)changeCount {
    PBoardMessage msg;
    PBoardMessage reply;
 
    [self _fillRequest:&msg];
    msg.op = PBOARD_OP_GET_CHANGE_COUNT;
    if([self _rpc:&msg reply:&reply])
-    return reply.changeCount;
+    return (NSInteger)reply.changeCount;
 
-   return [[[self _load] objectForKey:@"changeCount"] intValue];
+   return [[[self _load] objectForKey:@"changeCount"] integerValue];
 }
 
 -(NSArray *)types {
@@ -317,48 +365,44 @@ static NSArray *_legacyAliases(NSString *canonical) {
    if([self _rpc:&msg reply:&reply]) {
     uint32_t off = 0;
     while(off < reply.dataLen && reply.data[off] != 0) {
-     NSString *canonical = [NSString stringWithUTF8String:reply.data + off];
-     if(canonical != nil) {
-      [result addObject:canonical];
-      [result addObjectsFromArray:_legacyAliases(canonical)];
-      off += [canonical length] + 1;
-     } else {
-      break;
-     }
+     size_t byteLen = strnlen(reply.data + off, reply.dataLen - off);
+     NSString *canonical = [[[NSString alloc] initWithBytes:reply.data + off
+                                                     length:byteLen
+                                                   encoding:NSUTF8StringEncoding] autorelease];
+     _appendCanonicalAndBridgedTypes(result, _canonicalType(canonical));
+     off += (uint32_t)byteLen + 1;
     }
     return result;
    }
 
    NSArray *stored = [[self _load] objectForKey:@"types"];
-   for(unsigned i = 0; i < [stored count]; i++) {
+   for(NSUInteger i = 0; i < [stored count]; i++) {
     NSString *canonical = _canonicalType([stored objectAtIndex:i]);
-    if(![result containsObject:canonical])
-     [result addObject:canonical];
+    _appendCanonicalAndBridgedTypes(result, canonical);
    }
    return result;
 }
 
 -(NSString *)availableTypeFromArray:(NSArray *)types {
    NSArray *available = [self types];
-   unsigned count = [types count];
+   NSUInteger count = [types count];
 
-   for(unsigned i = 0; i < count; i++) {
+   for(NSUInteger i = 0; i < count; i++) {
     NSString *check = [types objectAtIndex:i];
     NSString *canonical = _canonicalType(check);
 
     if([available containsObject:check])
      return check;
     if(canonical != nil && [available containsObject:canonical])
-     return canonical;
+     return check;
    }
 
    return nil;
 }
 
--(NSData *)dataForType:(NSString *)type {
+-(NSData *)_rawDataForCanonicalType:(NSString *)canonical originalType:(NSString *)type {
    PBoardMessage msg;
    PBoardMessage reply;
-   NSString *canonical = _canonicalType(type);
 
    if(canonical == nil)
     return nil;
@@ -376,9 +420,128 @@ static NSArray *_legacyAliases(NSString *canonical) {
 
    NSDictionary *data = [[self _load] objectForKey:@"data"];
    NSData *stored = [data objectForKey:canonical];
-   if(stored == nil)
+   if(stored == nil && type != nil)
     stored = [data objectForKey:type];
    return stored;
+}
+
+-(NSArray *)_pathsFromFileURLData:(NSData *)data {
+   if(data == nil || [data length] == 0)
+    return nil;
+
+   NSString *raw = [[[NSString alloc] initWithData:data encoding:NSUTF8StringEncoding] autorelease];
+   if(raw == nil)
+    raw = [[[NSString alloc] initWithData:data encoding:NSUnicodeStringEncoding] autorelease];
+   if(raw == nil)
+    return nil;
+
+   NSMutableArray *paths = [NSMutableArray array];
+   NSArray *lines = [raw componentsSeparatedByCharactersInSet:[NSCharacterSet newlineCharacterSet]];
+   for(NSString *line in lines) {
+    NSString *trimmed = [line stringByTrimmingCharactersInSet:[NSCharacterSet whitespaceAndNewlineCharacterSet]];
+    if([trimmed length] == 0 || [trimmed hasPrefix:@"#"])
+     continue;
+    NSURL *parsed = [NSURL URLWithString:trimmed];
+    if(parsed != nil && [parsed isFileURL] && [parsed path] != nil) {
+     [paths addObject:[parsed path]];
+    } else if([trimmed hasPrefix:@"file://"]) {
+     NSString *p = [trimmed substringFromIndex:7];
+     if([p hasPrefix:@"localhost/"])
+      p = [p substringFromIndex:9];
+     NSString *decoded = [p stringByReplacingPercentEscapesUsingEncoding:NSUTF8StringEncoding];
+     [paths addObject:decoded != nil ? decoded : p];
+    }
+   }
+
+   return [paths count] > 0 ? paths : nil;
+}
+
+-(NSString *)_fileURLStringFromPath:(NSString *)path {
+   if(path == nil || [path length] == 0)
+    return nil;
+
+   NSURL *fileURL = [NSURL fileURLWithPath:path];
+   NSString *urlString = [fileURL absoluteString];
+   if(urlString == nil)
+    urlString = [NSString stringWithFormat:@"file://%@", path];
+   return urlString;
+}
+
+-(NSData *)_convertImageData:(NSData *)data toCanonicalType:(NSString *)targetCanonical {
+   if(data == nil || [data length] == 0)
+    return nil;
+
+   NSBitmapImageRep *rep = [NSBitmapImageRep imageRepWithData:data];
+   if(rep == nil) {
+    NSImage *img = [[[NSImage alloc] initWithData:data] autorelease];
+    if(img != nil) {
+     if([targetCanonical isEqualToString:NSPasteboardTypeTIFF])
+      return [img TIFFRepresentation];
+     NSData *tiff = [img TIFFRepresentation];
+     if(tiff != nil)
+      rep = [NSBitmapImageRep imageRepWithData:tiff];
+    }
+   }
+   if(rep == nil)
+    return nil;
+
+   if([targetCanonical isEqualToString:NSPasteboardTypeTIFF])
+    return [rep TIFFRepresentation];
+   if([targetCanonical isEqualToString:NSPasteboardTypePNG])
+    return [rep representationUsingType:NSPNGFileType properties:nil];
+   return nil;
+}
+
+-(NSData *)dataForType:(NSString *)type {
+   NSString *canonical = _canonicalType(type);
+   NSData *direct;
+
+   if(canonical == nil)
+    return nil;
+
+   direct = [self _rawDataForCanonicalType:canonical originalType:type];
+   if(direct != nil)
+    return direct;
+
+   /* Multi-UTI bridging on read: file URL <-> legacy filenames list. */
+   if([canonical isEqualToString:NSFilenamesPboardType]) {
+    NSData *urlData = [self _rawDataForCanonicalType:NSPasteboardTypeFileURL
+                                        originalType:NSPasteboardTypeFileURL];
+    NSArray *paths = [self _pathsFromFileURLData:urlData];
+    if(paths != nil) {
+     return [NSPropertyListSerialization dataFromPropertyList:paths
+                                                       format:NSPropertyListXMLFormat_v1_0
+                                             errorDescription:NULL];
+    }
+   } else if([canonical isEqualToString:NSPasteboardTypeFileURL]) {
+    NSData *listData = [self _rawDataForCanonicalType:NSFilenamesPboardType
+                                         originalType:NSFilenamesPboardType];
+    if(listData != nil) {
+     id plist = [NSPropertyListSerialization propertyListFromData:listData
+                                                 mutabilityOption:NSPropertyListImmutable
+                                                           format:NULL
+                                                 errorDescription:NULL];
+     if([plist isKindOfClass:[NSArray class]] && [plist count] > 0) {
+      id first = [plist objectAtIndex:0];
+      if([first isKindOfClass:[NSString class]]) {
+       NSString *urlString = [self _fileURLStringFromPath:first];
+       return [urlString dataUsingEncoding:NSUTF8StringEncoding];
+      }
+     }
+    }
+   } else if([canonical isEqualToString:NSPasteboardTypeTIFF]) {
+    NSData *pngData = [self _rawDataForCanonicalType:NSPasteboardTypePNG
+                                        originalType:NSPasteboardTypePNG];
+    if(pngData != nil)
+     return [self _convertImageData:pngData toCanonicalType:NSPasteboardTypeTIFF];
+   } else if([canonical isEqualToString:NSPasteboardTypePNG]) {
+    NSData *tiffData = [self _rawDataForCanonicalType:NSPasteboardTypeTIFF
+                                         originalType:NSPasteboardTypeTIFF];
+    if(tiffData != nil)
+     return [self _convertImageData:tiffData toCanonicalType:NSPasteboardTypePNG];
+   }
+
+   return nil;
 }
 
 -(NSString *)stringForType:(NSString *)type {
@@ -399,6 +562,9 @@ static NSArray *_legacyAliases(NSString *canonical) {
 
 -(id)propertyListForType:(NSString *)type {
 	NSData* data = [self dataForType: type];
+	if (data == nil) {
+		return nil;
+	}
 	NSString* errorDesc = nil;
 	id plist = [NSPropertyListSerialization propertyListFromData: data mutabilityOption: NSPropertyListImmutable format: NULL errorDescription: &errorDesc];
 	if (plist && errorDesc == nil) {
@@ -408,12 +574,12 @@ static NSArray *_legacyAliases(NSString *canonical) {
 	return nil;
 }
 
--(int)declareTypes:(NSArray *)types owner:(id)owner {
+-(NSInteger)declareTypes:(NSArray *)types owner:(id)owner {
    PBoardMessage msg;
    PBoardMessage reply;
    NSMutableArray *canonical = [NSMutableArray array];
    NSMutableData *list = [NSMutableData data];
-   unsigned i;
+   NSUInteger i;
 
    for(i = 0; i < [types count]; i++) {
     NSString *canonicalType = _canonicalType([types objectAtIndex:i]);
@@ -432,7 +598,7 @@ static NSArray *_legacyAliases(NSString *canonical) {
    memcpy(msg.data, [list bytes], msg.dataLen);
 
    if([self _rpc:&msg reply:&reply])
-    return reply.changeCount;
+    return (NSInteger)reply.changeCount;
 
    NSMutableDictionary *dict = [self _load];
    [dict setObject:[NSNumber numberWithInt:[[dict objectForKey:@"changeCount"] intValue] + 1]
@@ -441,14 +607,14 @@ static NSArray *_legacyAliases(NSString *canonical) {
    [dict setObject:[NSMutableDictionary dictionary] forKey:@"data"];
    [self _save:dict];
 
-   return [[dict objectForKey:@"changeCount"] intValue];
+   return [[dict objectForKey:@"changeCount"] integerValue];
 }
 
--(int)addTypes:(NSArray *)types owner:(id)owner {
+-(NSInteger)addTypes:(NSArray *)types owner:(id)owner {
    PBoardMessage msg;
    PBoardMessage reply;
    NSMutableData *list = [NSMutableData data];
-   unsigned i;
+   NSUInteger i;
 
    for(i = 0; i < [types count]; i++) {
     NSString *canonicalType = _canonicalType([types objectAtIndex:i]);
@@ -466,7 +632,7 @@ static NSArray *_legacyAliases(NSString *canonical) {
    memcpy(msg.data, [list bytes], msg.dataLen);
 
    if([self _rpc:&msg reply:&reply])
-    return reply.changeCount;
+    return (NSInteger)reply.changeCount;
 
    NSMutableDictionary *dict = [self _load];
    NSMutableArray *all = [NSMutableArray arrayWithArray:[dict objectForKey:@"types"]];
@@ -480,7 +646,37 @@ static NSArray *_legacyAliases(NSString *canonical) {
             forKey:@"changeCount"];
    [self _save:dict];
 
-   return [[dict objectForKey:@"changeCount"] intValue];
+   return [[dict objectForKey:@"changeCount"] integerValue];
+}
+
+-(void)_syncFileTypesForCanonicalType:(NSString *)canonical data:(NSData *)data {
+   if(_fillingFileTypes)
+    return;
+
+   if([canonical isEqualToString:NSPasteboardTypeFileURL]) {
+    NSArray *paths = [self _pathsFromFileURLData:data];
+    if(paths != nil) {
+     _fillingFileTypes = YES;
+     [self setPropertyList:paths forType:NSFilenamesPboardType];
+     _fillingFileTypes = NO;
+    }
+   } else if([canonical isEqualToString:NSFilenamesPboardType]) {
+    id plist = [NSPropertyListSerialization propertyListFromData:data
+                                                mutabilityOption:NSPropertyListImmutable
+                                                          format:NULL
+                                                errorDescription:NULL];
+    if([plist isKindOfClass:[NSArray class]] && [plist count] > 0) {
+     id first = [plist objectAtIndex:0];
+     if([first isKindOfClass:[NSString class]]) {
+      NSString *url = [self _fileURLStringFromPath:first];
+      if(url != nil) {
+       _fillingFileTypes = YES;
+       [self setString:url forType:NSPasteboardTypeFileURL];
+       _fillingFileTypes = NO;
+      }
+     }
+    }
+   }
 }
 
 -(BOOL)setData:(NSData *)data forType:(NSString *)type {
@@ -534,16 +730,7 @@ static NSArray *_legacyAliases(NSString *canonical) {
    }
 
    if([self _rpc:&msg reply:&reply]) {
-    /* A file URL also exposes the legacy filename list, and vice versa. */
-    if([canonical isEqualToString:NSPasteboardTypeFileURL] && !_fillingFileTypes) {
-     NSString *url = [[[NSString alloc] initWithData:data encoding:NSUTF8StringEncoding] autorelease];
-     NSString *path = [url hasPrefix:@"file://"] ? [url substringFromIndex:7] : nil;
-     if(path != nil) {
-      _fillingFileTypes = YES;
-      [self setPropertyList:[NSArray arrayWithObject:path] forType:NSFilenamesPboardType];
-      _fillingFileTypes = NO;
-     }
-    }
+    [self _syncFileTypesForCanonicalType:canonical data:data];
     return YES;
    }
 
@@ -563,15 +750,7 @@ static NSArray *_legacyAliases(NSString *canonical) {
    if(![self _save:dict])
     return NO;
 
-   if([canonical isEqualToString:NSPasteboardTypeFileURL] && !_fillingFileTypes) {
-    NSString *url = [[[NSString alloc] initWithData:data encoding:NSUTF8StringEncoding] autorelease];
-    NSString *path = [url hasPrefix:@"file://"] ? [url substringFromIndex:7] : nil;
-    if(path != nil) {
-     _fillingFileTypes = YES;
-     [self setPropertyList:[NSArray arrayWithObject:path] forType:NSFilenamesPboardType];
-     _fillingFileTypes = NO;
-    }
-   }
+   [self _syncFileTypesForCanonicalType:canonical data:data];
 
    return YES;
 }
@@ -595,19 +774,7 @@ static NSArray *_legacyAliases(NSString *canonical) {
 	NSString* errorDesc = nil;
 	NSData* data = [NSPropertyListSerialization dataFromPropertyList: plist format: NSPropertyListXMLFormat_v1_0 errorDescription: &errorDesc];
 	if (data && errorDesc == nil) {
-		BOOL ok = [self setData: data forType: type];
-		/* A filename list also publishes the canonical file URL. */
-		if(ok && !_fillingFileTypes && [type isEqualToString:NSFilenamesPboardType] &&
-		   [plist isKindOfClass:[NSArray class]] && [plist count] > 0) {
-			NSString *first = [plist objectAtIndex:0];
-			if([first isKindOfClass:[NSString class]]) {
-				NSString *url = [NSString stringWithFormat:@"file://%@", first];
-				_fillingFileTypes = YES;
-				[self setString:url forType:NSPasteboardTypeFileURL];
-				_fillingFileTypes = NO;
-			}
-		}
-		return ok;
+		return [self setData: data forType: type];
 	}
 	NSLog(@"setPropertyList:forType: produced error: %@", errorDesc);
    return NO;
@@ -617,30 +784,119 @@ static NSArray *_legacyAliases(NSString *canonical) {
    return [self declareTypes:[NSArray array] owner:nil] > 0;
 }
 
+static BOOL _dataLooksLikePNG(NSData *data) {
+   static const unsigned char kPNGSig[8] = {0x89, 'P', 'N', 'G', 0x0d, 0x0a, 0x1a, 0x0a};
+   if([data length] < 8)
+    return NO;
+   return memcmp([data bytes], kPNGSig, 8) == 0;
+}
+
 -(BOOL)writeObjects:(NSArray *)objects {
-   unsigned i;
+   NSMutableArray *typesToDeclare = [NSMutableArray array];
+   NSMutableArray *strings = [NSMutableArray array];
+   NSMutableArray *filePaths = [NSMutableArray array];
+   NSString *firstURLString = nil;
+   NSData *tiffData = nil;
+   NSData *pngData = nil;
+   NSData *rtfData = nil;
+   NSArray *plistFilenames = nil;
 
    if(objects == nil)
     return NO;
 
-   for(i = 0; i < [objects count]; i++) {
+   for(NSUInteger i = 0; i < [objects count]; i++) {
     id object = [objects objectAtIndex:i];
 
     if([object isKindOfClass:[NSString class]]) {
-     [self declareTypes:[NSArray arrayWithObjects:NSPasteboardTypeString, NSStringPboardType, nil] owner:nil];
-     [self setString:object forType:NSPasteboardTypeString];
+     [strings addObject:object];
+     _appendUniqueType(typesToDeclare, NSPasteboardTypeString);
+    } else if([object isKindOfClass:[NSAttributedString class]]) {
+     NSString *plain = [object string];
+     if(plain != nil) {
+      [strings addObject:plain];
+      _appendUniqueType(typesToDeclare, NSPasteboardTypeString);
+     }
+     if([object respondsToSelector:@selector(RTFFromRange:documentAttributes:)]) {
+      NSData *rtf = [object RTFFromRange:NSMakeRange(0, [object length]) documentAttributes:nil];
+      if(rtf != nil) {
+       rtfData = rtf;
+       _appendUniqueType(typesToDeclare, NSPasteboardTypeRTF);
+      }
+     }
     } else if([object isKindOfClass:[NSURL class]]) {
-     [self declareTypes:[NSArray arrayWithObjects:NSPasteboardTypeFileURL, NSURLPboardType, nil] owner:nil];
-     [self setString:[object absoluteString] forType:NSPasteboardTypeFileURL];
+     NSURL *url = (NSURL *)object;
+     if(firstURLString == nil)
+      firstURLString = [url absoluteString];
+     if([url isFileURL] && [url path] != nil) {
+      [filePaths addObject:[url path]];
+      _appendUniqueType(typesToDeclare, NSFilenamesPboardType);
+     }
+     _appendUniqueType(typesToDeclare, NSPasteboardTypeFileURL);
+    } else if([object isKindOfClass:[NSImage class]]) {
+     NSImage *image = (NSImage *)object;
+     NSBitmapImageRep *rep = nil;
+
+     for(id r in [image representations]) {
+      if([r isKindOfClass:[NSBitmapImageRep class]]) {
+       rep = (NSBitmapImageRep *)r;
+       break;
+      }
+     }
+     tiffData = [image TIFFRepresentation];
+     if(rep == nil && tiffData != nil)
+      rep = [NSBitmapImageRep imageRepWithData:tiffData];
+     if(rep != nil)
+      pngData = [rep representationUsingType:NSPNGFileType properties:nil];
+     if(tiffData != nil)
+      _appendUniqueType(typesToDeclare, NSPasteboardTypeTIFF);
+     if(pngData != nil)
+      _appendUniqueType(typesToDeclare, NSPasteboardTypePNG);
     } else if([object isKindOfClass:[NSData class]]) {
-     [self declareTypes:[NSArray arrayWithObjects:NSPasteboardTypeTIFF, NSPasteboardTypePNG, nil] owner:nil];
-     [self setData:object forType:NSPasteboardTypeTIFF];
+     NSData *raw = (NSData *)object;
+     if(_dataLooksLikePNG(raw)) {
+      pngData = raw;
+      _appendUniqueType(typesToDeclare, NSPasteboardTypePNG);
+     } else {
+      tiffData = raw;
+      _appendUniqueType(typesToDeclare, NSPasteboardTypeTIFF);
+     }
     } else if([object isKindOfClass:[NSArray class]]) {
-     [self declareTypes:[NSArray arrayWithObjects:NSFilenamesPboardType, nil] owner:nil];
-     [self setPropertyList:object forType:NSFilenamesPboardType];
+     plistFilenames = (NSArray *)object;
+     _appendUniqueType(typesToDeclare, NSFilenamesPboardType);
     } else if(object != nil) {
      return NO;
     }
+   }
+
+   [self declareTypes:typesToDeclare owner:nil];
+
+   if([strings count] > 0) {
+    NSString *joined = [strings componentsJoinedByString:@"\n"];
+    if(![self setString:joined forType:NSPasteboardTypeString])
+     return NO;
+   }
+   if(rtfData != nil) {
+    if(![self setData:rtfData forType:NSPasteboardTypeRTF])
+     return NO;
+   }
+   if([filePaths count] > 0) {
+    if(![self setPropertyList:filePaths forType:NSFilenamesPboardType])
+     return NO;
+   } else if(plistFilenames != nil) {
+    if(![self setPropertyList:plistFilenames forType:NSFilenamesPboardType])
+     return NO;
+   }
+   if(firstURLString != nil) {
+    if(![self setString:firstURLString forType:NSPasteboardTypeFileURL])
+     return NO;
+   }
+   if(tiffData != nil) {
+    if(![self setData:tiffData forType:NSPasteboardTypeTIFF])
+     return NO;
+   }
+   if(pngData != nil) {
+    if(![self setData:pngData forType:NSPasteboardTypePNG])
+     return NO;
    }
 
    return YES;
@@ -648,30 +904,57 @@ static NSArray *_legacyAliases(NSString *canonical) {
 
 -(NSArray *)readObjectsForClasses:(NSArray *)classArray options:(NSDictionary *)options {
    NSMutableArray *result = [NSMutableArray array];
-   unsigned i;
+   BOOL fileURLsOnly = [[options objectForKey:@"NSPasteboardURLReadingFileURLsOnlyKey"] boolValue];
 
-   for(i = 0; i < [classArray count]; i++) {
-    Class class = [classArray objectAtIndex:i];
+   for(NSUInteger i = 0; i < [classArray count]; i++) {
+    Class cls = [classArray objectAtIndex:i];
 
-    if(class == [NSString class]) {
+    if(cls == [NSString class]) {
      NSString *text = [self stringForType:NSPasteboardTypeString];
      if(text == nil)
       text = [self stringForType:NSStringPboardType];
      if(text != nil)
       [result addObject:text];
-    } else if(class == [NSURL class]) {
-     NSString *url = [self stringForType:NSPasteboardTypeFileURL];
-     if(url == nil)
-      url = [self stringForType:NSURLPboardType];
-     if(url != nil)
-      [result addObject:[NSURL URLWithString:url]];
-    } else if(class == [NSData class]) {
+    } else if(cls == [NSURL class]) {
+     BOOL addedFromFilenames = NO;
+     id list = [self propertyListForType:NSFilenamesPboardType];
+     if([list isKindOfClass:[NSArray class]] && [list count] > 0) {
+      for(id entry in list) {
+       if([entry isKindOfClass:[NSString class]] && [entry length] > 0) {
+        NSURL *u = [NSURL fileURLWithPath:entry];
+        if(u != nil) {
+         [result addObject:u];
+         addedFromFilenames = YES;
+        }
+       }
+      }
+     }
+     if(!addedFromFilenames) {
+      NSString *url = [self stringForType:NSPasteboardTypeFileURL];
+      if(url == nil)
+       url = [self stringForType:NSURLPboardType];
+      if(url != nil) {
+       NSURL *u = [NSURL URLWithString:url];
+       if(u != nil && (!fileURLsOnly || [u isFileURL]))
+        [result addObject:u];
+      }
+     }
+    } else if(cls == [NSImage class]) {
+     NSData *data = [self dataForType:NSPasteboardTypeTIFF];
+     if(data == nil)
+      data = [self dataForType:NSPasteboardTypePNG];
+     if(data != nil) {
+      NSImage *img = [[[NSImage alloc] initWithData:data] autorelease];
+      if(img != nil)
+       [result addObject:img];
+     }
+    } else if(cls == [NSData class]) {
      NSData *data = [self dataForType:NSPasteboardTypeTIFF];
      if(data == nil)
       data = [self dataForType:NSPasteboardTypePNG];
      if(data != nil)
       [result addObject:data];
-    } else if(class == [NSArray class]) {
+    } else if(cls == [NSArray class]) {
      id list = [self propertyListForType:NSFilenamesPboardType];
      if(list != nil)
       [result addObject:list];

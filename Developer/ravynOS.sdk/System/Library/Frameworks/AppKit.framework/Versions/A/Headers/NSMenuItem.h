@@ -52,8 +52,8 @@ THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR IMPLI
 - target;
 - (SEL)action;
 - (NSInteger)indentationLevel;
-- (int)tag;
-- (int)state;
+- (NSInteger)tag;
+- (NSInteger)state;
 - (NSString *)keyEquivalent;
 - (unsigned)keyEquivalentModifierMask;
 - (NSImage *)image;
@@ -79,8 +79,8 @@ THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR IMPLI
 - (void)setTarget:target;
 - (void)setAction:(SEL)action;
 - (void)setIndentationLevel:(NSInteger)indentationLevel;
-- (void)setTag:(int)tag;
-- (void)setState:(int)state;
+- (void)setTag:(NSInteger)tag;
+- (void)setState:(NSInteger)state;
 - (void)setKeyEquivalent:(NSString *)keyEquivalent;
 - (void)setKeyEquivalentModifierMask:(unsigned)mask;
 - (void)setImage:(NSImage *)image;

@@ -88,6 +88,8 @@ NSString* NSImageCompressionFactor = @"NSImageCompressionFactor";
 +(NSArray *)imageUnfilteredPasteboardTypes {
 	return [NSArray arrayWithObjects:
 			NSTIFFPboardType,
+			NSPasteboardTypeTIFF,
+			NSPasteboardTypePNG,
 			nil];
 }
 

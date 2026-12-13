@@ -1743,7 +1743,7 @@ _dataSource);
     [self tile];
 }
 
-- (unsigned)draggingSourceOperationMaskForLocal:(BOOL)isLocal { 
+- (NSDragOperation)draggingSourceOperationMaskForLocal:(BOOL)isLocal { 
         return NSDragOperationCopy; 
 
 } 
@@ -1776,7 +1776,7 @@ _dataSource);
 
 } 
 
-- (unsigned)draggingEntered:(id <NSDraggingInfo>)sender { 
+- (NSDragOperation)draggingEntered:(id <NSDraggingInfo>)sender { 
         int i; 
         for(i = 0; i < [[self _draggedTypes] count]; i++) 
         { 
@@ -1787,7 +1787,7 @@ _dataSource);
 
 } 
 
-- (unsigned)draggingUpdated:(id <NSDraggingInfo>)sender { 
+- (NSDragOperation)draggingUpdated:(id <NSDraggingInfo>)sender { 
         int i; 
         for(i = 0; i < [[self _draggedTypes] count]; i++) 
         { 

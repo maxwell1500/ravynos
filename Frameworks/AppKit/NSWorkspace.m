@@ -20,11 +20,17 @@ THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR IMPLI
 #import <Foundation/NSNumber.h>
 #import "LaunchServices.h"
 #import "UTTypes.h"
+#import <WindowServer/message.h>
+#import <WindowServer/rpc.h>
 
+#include <mach/mach.h>
+#include <stdlib.h>
 #include <sys/mount.h>
 #include <sys/param.h>
 #include <unistd.h>
 #include <string.h>
+
+extern kern_return_t _windowServerRPC(void *data, size_t len, void *replyBuf, int *replyLen);
 
 NSString * const NSWorkspaceWillPowerOffNotification=@"NSWorkspaceWillPowerOffNotification";
 
@@ -483,10 +489,118 @@ static NSImage *NSWorkspaceIconForBundlePath(NSString *path) {
    return nil;
 }
 
+static NSString *NSWorkspaceStringFromFixedBuffer(const char *buf, size_t maxLen) {
+   size_t len=strnlen(buf,maxLen);
+
+   if(len==0)
+    return @"";
+
+   NSString *str=[[[NSString alloc] initWithBytes:buf length:len encoding:NSUTF8StringEncoding] autorelease];
+   return str!=nil?str:@"";
+}
+
+static NSDictionary *NSWorkspaceAppInfoDictionary(NSString *path, NSString *name, NSString *bundleID, pid_t pid) {
+   NSMutableDictionary *info=[NSMutableDictionary dictionaryWithCapacity:4];
+
+   if(path==nil)
+    path=@"";
+   if(name==nil || [name length]==0){
+    if([path length]>0)
+     name=[[path lastPathComponent] stringByDeletingPathExtension];
+    else if(bundleID!=nil && [bundleID length]>0)
+     name=bundleID;
+    else
+     name=@"";
+   }
+
+   [info setObject:path forKey:NSApplicationPath];
+   [info setObject:name forKey:NSApplicationName];
+   [info setObject:[NSNumber numberWithInt:(int)pid] forKey:NSApplicationProcessIdentifier];
+   if(bundleID!=nil && [bundleID length]>0)
+    [info setObject:bundleID forKey:@"NSApplicationBundleIdentifier"];
+
+   return info;
+}
+
+static NSDictionary *NSWorkspaceSelfAppInfo(void) {
+   NSBundle *bundle=[NSBundle mainBundle];
+   NSString *path=[bundle bundlePath];
+   if(path==nil)
+    path=@"";
+   NSString *name=[[path lastPathComponent] stringByDeletingPathExtension];
+   if(name==nil || [name length]==0)
+    name=[bundle objectForInfoDictionaryKey:@"CFBundleName"];
+   NSString *bundleID=[bundle bundleIdentifier];
+   return NSWorkspaceAppInfoDictionary(path,name,bundleID,getpid());
+}
+
+static BOOL NSWorkspaceFetchRunningApps(NSArray **outApps, NSDictionary **outActiveApp) {
+   size_t replyCap=sizeof(struct wsRPCRunningAppsReplyHeader) +
+       WS_MAX_RUNNING_APPS * sizeof(struct wsRPCRunningAppInfo);
+   uint8_t *replyBuf=(uint8_t *)malloc(replyCap);
+   if(replyBuf==NULL)
+    return NO;
+
+   struct wsRPCRunningAppsRequest req;
+   memset(&req,0,sizeof(req));
+   req.code=kWSRunningAppsQuery;
+   req.len=sizeof(req)-sizeof(struct wsRPCBase);
+   req.maxApps=WS_MAX_RUNNING_APPS;
+   req.includeBackground=0;
+
+   int replyLen=(int)replyCap;
+   kern_return_t ret=_windowServerRPC(&req,sizeof(req),replyBuf,&replyLen);
+   if(ret!=KERN_SUCCESS || replyLen<(int)sizeof(struct wsRPCRunningAppsReplyHeader)){
+    free(replyBuf);
+    return NO;
+   }
+
+   const struct wsRPCRunningAppsReplyHeader *hdr=(const struct wsRPCRunningAppsReplyHeader *)replyBuf;
+   uint32_t avail=(uint32_t)((replyLen-(int)sizeof(struct wsRPCRunningAppsReplyHeader)) /
+       (int)sizeof(struct wsRPCRunningAppInfo));
+   uint32_t count=hdr->count;
+   if(count>avail)
+    count=avail;
+
+   if(outApps!=NULL){
+    NSMutableArray *list=[NSMutableArray arrayWithCapacity:count];
+    const struct wsRPCRunningAppInfo *entries=
+        (const struct wsRPCRunningAppInfo *)(replyBuf+sizeof(struct wsRPCRunningAppsReplyHeader));
+    uint32_t i;
+
+    for(i=0;i<count;i++){
+     NSString *path=NSWorkspaceStringFromFixedBuffer(entries[i].path,sizeof(entries[i].path));
+     NSString *name=NSWorkspaceStringFromFixedBuffer(entries[i].name,sizeof(entries[i].name));
+     NSString *bundleID=NSWorkspaceStringFromFixedBuffer(entries[i].bundleID,sizeof(entries[i].bundleID));
+     [list addObject:NSWorkspaceAppInfoDictionary(path,name,bundleID,(pid_t)entries[i].pid)];
+    }
+    *outApps=list;
+   }
+
+   if(outActiveApp!=NULL){
+    if(hdr->activePID>0){
+     NSString *path=NSWorkspaceStringFromFixedBuffer(hdr->activePath,sizeof(hdr->activePath));
+     NSString *name=NSWorkspaceStringFromFixedBuffer(hdr->activeName,sizeof(hdr->activeName));
+     NSString *bundleID=NSWorkspaceStringFromFixedBuffer(hdr->activeBundleID,sizeof(hdr->activeBundleID));
+     NSDictionary *info=NSWorkspaceAppInfoDictionary(path,name,bundleID,(pid_t)hdr->activePID);
+     *outActiveApp=[NSDictionary dictionaryWithObject:info forKey:NSWorkspaceApplicationKey];
+    } else {
+     *outActiveApp=nil;
+    }
+   }
+
+   free(replyBuf);
+   return YES;
+}
+
 -(NSArray *)launchedApplications {
-   /* The WindowServer owns the running-application registry and does not
-    * expose it to clients yet. */
-   return [NSArray array];
+   NSArray *apps=nil;
+
+   if(NSWorkspaceFetchRunningApps(&apps,NULL))
+    return apps;
+
+   /* Fall back to the calling process when WindowServer is unavailable. */
+   return [NSArray arrayWithObject:NSWorkspaceSelfAppInfo()];
 }
 
 -(BOOL)launchApplication:(NSString *)application {
@@ -524,22 +638,17 @@ static NSImage *NSWorkspaceIconForBundlePath(NSString *path) {
 }
 
 -(NSDictionary *)activeApplication {
-   NSApplication *application=[NSApplication sharedApplication];
+   NSDictionary *active=nil;
 
-   /* Only the calling process's activation state is available to clients;
-    * the frontmost application belongs to the WindowServer. */
-   if(![application isActive])
+   if(NSWorkspaceFetchRunningApps(NULL,&active)){
+    if(active!=nil)
+     return active;
+   }
+
+   if(NSApp==nil || ![NSApp isActive])
     return nil;
 
-   NSString *path=[[NSBundle mainBundle] bundlePath];
-   NSString *name=[[path lastPathComponent] stringByDeletingPathExtension];
-   NSDictionary *info=[NSDictionary dictionaryWithObjectsAndKeys:
-       path,NSApplicationPath,
-       name,NSApplicationName,
-       [NSNumber numberWithInt:getpid()],NSApplicationProcessIdentifier,
-       nil];
-
-   return [NSDictionary dictionaryWithObject:info forKey:NSWorkspaceApplicationKey];
+   return [NSDictionary dictionaryWithObject:NSWorkspaceSelfAppInfo() forKey:NSWorkspaceApplicationKey];
 }
 
 -(void)hideOtherApplications {
