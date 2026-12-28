@@ -6,7 +6,7 @@
 #                                   work/stripped_kernel.development
 #   run.sh init                  build static PID1 -> work/init
 #   run.sh mkimage [out.img]     build FAT32 disk -> default work/boot.img
-#   run.sh boot [mode]           QEMU boot (split|full|fallback, default full)
+#   run.sh boot [mode]           QEMU boot (split|single|full|fallback, default full)
 #   run.sh full                  build + init + mkimage + boot full  (exit test)
 #   run.sh dynamic              dynamic-USERLAND GATE (exit test): stages a
 #                                static exec-runner as PID 1 that execve()s the

@@ -281,35 +281,6 @@ DOCK_PREFS = """{
 }
 """
 
-ETC_RC = """#!/bin/sh
-# ravynOS /etc/rc
-#
-# launchctl's System session runs this once the LaunchDaemons are loaded
-# (BSD/bin/launchctl/launchctl.c: runcom() -> execl(/bin/sh, "sh", "/etc/rc")).
-# It is the BSD "runcom" phase: post-daemon system configuration.
-#
-# On ravynOS the root is a pre-built image: the filesystems are already
-# mounted, there is no fsck, and hostname/network/console settings are applied
-# by launchd or compiled in.  There is genuinely nothing to configure at this
-# phase, so this script reports that it ran and returns success.  Add rc-time
-# setup here if ravynOS ever needs it; keep the exit status 0 so the System
-# session completes and the agent scan (Dock, Filer) runs.
-# Network bring-up.  The e1000 driver attaches en0 at boot but the link has
-# no address, so nothing can send a packet (the compat fixture had to seed
-# an address itself).  Give it one unconditionally first -- under QEMU's
-# SLIRP, 10.0.2.15/24 is inside the host network QEMU exports (10.0.2.0/24)
-# and doubles as the DHCP broadcast target for dhclient's DISCOVER.  Then
-# ask dhclient for the real SLIRP lease: it overwrites the address via
-# SIOCAIFADDR and rewrites /etc/resolv.conf from the server's DNS options,
-# which is what Firefox needs to resolve example.com.  dhclient failing
-# (no OFFER) must not fail the System session: the seed address stays
-# usable and /etc/resolv.conf ships with the SLIRP nameserver already.
-ifconfig en0 up
-ifconfig en0 10.0.2.15 netmask 255.255.255.0
-dhclient en0 || echo "-=- dhclient: no lease, kept seed address -=-"
-echo "-=- rc complete -=-"
-"""
-
 
 def otool_deps(path):
     """LC_LOAD_DYLIB / LC_REEXPORT_DYLIB paths of a Mach-O, as otool reports them."""
@@ -1415,25 +1386,24 @@ def main():
         })
         closure.append((rel, src, "staged"))
 
-    # 10. /etc/bootstrap and /etc/rc.  launchctl's System session calls
-    #     /etc/bootstrap before loading LaunchDaemons and runs /etc/rc after
-    #     (BSD/bin/launchctl/launchctl.c: system_specific_bootstrap() does
-    #     system("/etc/bootstrap"); runcom() does execl(/bin/sh, "sh", "/etc/rc")).
-    #     Both are absent from the image, so the session aborts with
-    #     "sh: cannot open /etc/rc" and the agent scan that starts Dock and Filer
-    #     never runs.  The image is a pre-built, already-mounted root, so the
-    #     correct minimal content is a script that clears the only stale runtime
-    #     state (/etc/bootstrap) and one that reports and returns success
-    #     (/etc/rc) -- see the comments in the scripts themselves.
+    # 10. /etc/bootstrap and /etc/rc. launchd's System session calls
+    #     /etc/bootstrap before loading LaunchDaemons and runs /etc/rc after.
+    #     Stage the repo's real runcom script and fstab; the FAT32 root is
+    #     already mounted and this image has no swap device.
     entries.append({
         "path": "etc/bootstrap",
         "text": ETC_BOOTSTRAP,
-        "comment": "system bootstrap, run by launchctl's System session before LaunchDaemons",
+        "comment": "system bootstrap, run by launchd's System session before LaunchDaemons",
     })
     entries.append({
         "path": "etc/rc",
-        "text": ETC_RC,
-        "comment": "system rc, run by launchctl's System session after LaunchDaemons",
+        "file": "../../BSD/etc/rc",
+        "comment": "minimal launchd runcom script",
+    })
+    entries.append({
+        "path": "etc/fstab",
+        "file": "../../BSD/etc/fstab",
+        "comment": "bootlab fstab without speculative devices",
     })
 
     # 10b. fontconfig system configuration.  cairo clients (Firefox's bundled

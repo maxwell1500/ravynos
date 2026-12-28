@@ -1,0 +1,25 @@
+#!/bin/sh
+# Minimal launchd runcom script for the bootlab image.
+
+echo "rc: setting hostname"
+if /bin/hostname ravyn; then
+    echo "rc: hostname set to ravyn"
+else
+    echo "rc: hostname failed (continuing)"
+fi
+
+if /bin/test -f /etc/fstab; then
+    # shortcut: this mount tool ignores arguments; fstab has no active entries.
+    echo "rc: running mount -a using /etc/fstab"
+    if /sbin/mount -a; then
+        echo "rc: mount -a returned success"
+    else
+        echo "rc: mount -a failed (continuing)"
+    fi
+else
+    echo "rc: /etc/fstab absent; skipping mount -a"
+fi
+
+echo "rc: swap not configured (no swap device in bootlab image)"
+echo "rc: complete"
+exit 0

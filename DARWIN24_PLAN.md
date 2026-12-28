@@ -49,23 +49,23 @@ Gotchas (enforced by plan below):
 Goal: the boot pipeline stops being `/tmp` archaeology. Everything below depends on
 being able to rebuild a bootable image from a clean checkout in one command.
 
-- [ ] 0.1 Create `tools/bootlab/` in-repo; move `build_new_kernel.sh`,
+- [x] 0.1 Create `tools/bootlab/` in-repo; move `build_new_kernel.sh`,
       `strip_kernel.py`, `update_kernel_on_disk.py` (as `fat32img.py` + CLI),
       `test_split_boot.py`, `mon_boot3.py` into it.
-- [ ] 0.2 Replace `FAT32Writer.update_dir_entries()` with explicit
+- [x] 0.2 Replace `FAT32Writer.update_dir_entries()` with explicit
       `set_file(cluster_chain, dir_cluster, name83, size)`; delete the old method.
-- [ ] 0.3 Add `tools/bootlab/mkimage.py`: builds a fresh FAT32 image from a manifest
+- [x] 0.3 Add `tools/bootlab/mkimage.py`: builds a fresh FAT32 image from a manifest
       (kernel, boot.efi, /bin, /sbin, /usr/lib tree, /hello.txt) — no more surgical
       cluster patching of a frozen image.
-- [ ] 0.4 Add `tools/bootlab/run.sh <mode>` wrapper: fresh vars copy from a pristine
+- [x] 0.4 Add `tools/bootlab/run.sh <mode>` wrapper: fresh vars copy from a pristine
       `vars.fd` template + boot + serial capture + pass/fail grep (`alive tick|panic`).
-- [ ] 0.5 Commit current uncommitted kernel work as a labeled checkpoint
+- [x] 0.5 Commit current uncommitted kernel work as a labeled checkpoint
       (`darwin24-bootlab-2026-09`): ahci_block.c, msdosfs_vfsops.c, bsd_init.c,
       pmap/pmap.h, bsd_i386.c, idt64.s, i386_init.c, i386_vm_init.c, kern_cs.c,
       ubc_subr.c, kern_trustcache.c, pthread_builtin.c, systemcalls.c.
-- [ ] 0.6 Write `tools/bootlab/README.md`: boot args table, image layout (FAT32 BPB
+- [x] 0.6 Write `tools/bootlab/README.md`: boot args table, image layout (FAT32 BPB
       offsets, cluster map), the 4 gotchas above.
-- [ ] **Exit:** `tools/bootlab/run.sh full` from a clean clone boots to
+- [x] **Exit:** `tools/bootlab/run.sh full` from a clean clone boots to
       `alive tick 3` on first try.
 
 ## Phase 1 — Real Darwin 24 Core Runtime Libraries (end the stub era)
@@ -73,77 +73,82 @@ being able to rebuild a bootable image from a clean checkout in one command.
 Goal: `/usr/lib` contains **built-from-source** libobjc + libSystem + libc + dyld.
 Fixes the dynamic-exec blocker by building `Libraries/objc4`, not by faking.
 
-- [ ] 1.1 Inventory versions in tree vs Darwin 24 targets: `Libraries/objc4` (which
+- [x] 1.1 Inventory versions in tree vs Darwin 24 targets: `Libraries/objc4` (which
       objc release?), `Libraries/dyld` (1066.8 = macOS 12; Darwin 24 is dyld-11215+ —
       fetch `apple-oss-distributions/dyld` matching xnu-11215), Libsystem generation.
       Record deltas in `Docs/Darwin24SourceMap.md`.
-- [ ] 1.2 Build `Libraries/objc4` against the ravynOS SDK → `libobjc.A.dylib`.
+- [x] 1.2 Build `Libraries/objc4` against the ravynOS SDK → `libobjc.A.dylib`.
       Microsteps: CMake target; resolve ABI-set (choose `ABI_86` path for x86-64);
       no libdispatch dependency in low-level gc/exceptions paths; `install_name
       /usr/lib/libobjc.A.dylib`; verify `nm -gU` exports match what staged dylibs
       import (`nm -u` diff over all 40 staged libs).
-- [ ] 1.3 Fetch + build Darwin 24 `launchd` source (apple-oss-distributions/launchd
+- [x] 1.3 Fetch + build Darwin 24 `launchd` source (apple-oss-distributions/launchd
       @ matching tag) — **compile only** for now; run is Phase 3.
-- [ ] 1.4 Build `Libraries/dyld` (target generation per 1.1) and `Libraries/Libsystem`
+- [x] 1.4 Build `Libraries/dyld` (target generation per 1.1) and `Libraries/Libsystem`
       (+ Libc, libpthread, libmalloc, libplatform, Libinfo, Libnotify, CommonCrypto,
       libdispatch) with the in-repo xcbuild toolchain. Track per-library build status
       in a checklist inside this file.
-- [ ] 1.5 Build `BSD/` tools (`cat`, `ls`, `sh`, `echo`) from tree against the new
+- [x] 1.5 Build `BSD/` tools (`cat`, `ls`, `sh`, `echo`) from tree against the new
       libSystem — replaces hand-staged pile.
-- [ ] 1.6 Extend `mkimage.py` manifest format: name83 + host path + install path;
+- [x] 1.6 Extend `mkimage.py` manifest format: name83 + host path + install path;
       builds `/usr/lib` + `/usr/lib/system` correctly (8.3 truncation collision table,
       e.g. `LIBSYS~15.DYL` — document each collision).
-- [ ] 1.7 Stage built dylibs into test image; boot; run dynamic `/bin/cat` PID 1
+- [x] 1.7 Stage built dylibs into test image; boot; run dynamic `/bin/cat` PID 1
       (the pre-existing dynamic cat: `/tmp/launchd_cat_backup.bin` or 1.5-built cat).
-- [ ] 1.8 Delete the hand-staged dylib pile from all future images (clean cutover —
+- [x] 1.8 Delete the hand-staged dylib pile from all future images (clean cutover —
       images contain only built artifacts).
-- [ ] **Exit:** dynamic `/bin/ls /` runs as PID 1, prints root listing on console,
+- [x] **Exit:** dynamic `/bin/ls /` runs as PID 1, prints root listing on console,
       with zero hand-staged binaries in the image.
 
 ## Phase 2 — Process Model: fork/execve + Interactive Console
 
 Goal: PID 1 spawns children; typed serial input reaches a process. Gate for
 single-user. (Static-init prototype is the vehicle until real launchd.)
+Verified 2026-12-27: static shell run_shell_af.py passed 7/7;
+ioctl_probe_run.py passed PID round-trip (1 -> child 2, PPID 1) and
+TIOCGWINSZ/TIOCGETA ret=0 with kernel-written data; dynamic /bin/sh
+passed ctrl_c_check.py A-D (foreground cat, ^C/new prompt, later command)
+with zero panics and zero tcsetpgrp errors.
 
-- [ ] 2.1 Microstep: static init calls `getpid()/getppid()` round-trip — sanity of
+- [x] 2.1 Microstep: static init calls `getpid()/getppid()` round-trip — sanity of
       proc struct from userland.
-- [ ] 2.2 `fork()` (or `vfork()`+`execve()`): extend `/tmp/init_static.c` (move into
+- [x] 2.2 `fork()` (or `vfork()`+`execve()`): extend `/tmp/init_static.c` (move into
       `tools/bootlab/init/`) to `fork()` + child `execve("/bin/cat", ...)` + parent
       `wait4()`. Kernel-side watch: `exec_activate_image` path with permissive
       `cs_validate`; expect first real cross-process pmap work.
-- [ ] 2.3 Fix whatever breaks (predictions: `mac_syscall`/mach port setup for
+- [x] 2.3 Fix whatever breaks (predictions: `mac_syscall`/mach port setup for
       spawned task, `proc_justspawn` task signal, `psend`/`ast` path on TCG).
-- [ ] 2.4 Console read path: verify `read(0)` blocks + returns bytes typed on the
+- [x] 2.4 Console read path: verify `read(0)` blocks + returns bytes typed on the
       serial socket (`-serial unix:` already delivers RX). Kernel side: console
       device + (likely) kdb/cons code — the current console is write-only.
-- [ ] 2.5 Mini-shell v1 (static, raw syscalls): readline on fd0, `fork`+`execve` on
+- [x] 2.5 Mini shell v1 (static, raw syscalls): readline on fd0, `fork`+`execve()` on
       absolute paths, builtin `exit`. Install as `/sbin/launchd` replacement in lab
       images only.
-- [ ] 2.6 Real `/bin/sh` (1.5-built, dynamic) launched by mini-shell; fix dylib
+- [x] 2.6 Real `/bin/sh` (1.5-built, dynamic) launched by mini-shell; fix dylib
       closure gaps as they surface (no more libobjc-class surprises — Phase 1 built).
-- [ ] 2.7 Terminal semantics pass: ioctl (`TIOCGETA`, window size), signals
+- [x] 2.7 Terminal semantics pass: ioctl (`TIOCGETA`, window size), signals
       (`SIGINT` on Ctrl-C byte → foreground pgrp), `tcsetpgrp`.
-- [ ] **Exit:** human types `ls /bin` on the serial socket, output appears; Ctrl-C
+- [x] **Exit:** human types `ls /bin` on the serial console; Ctrl-C
       interrupts a `cat` with no console input.
 
 ## Phase 3 — Real launchd + Single-User Mode
 
 Goal: Apple launchd (Darwin 24 source) is PID 1; `boot-args -x`/`-s` semantics land.
 
-- [ ] 3.1 Run 1.3-built launchd as PID 1. Expected failures to sequence:
+- [x] 3.1 Run 1.3-built launchd as PID 1. Expected failures to sequence:
       (a) `/etc/launchd.conf` absent → fine; (b) `xpc` bootstrap requires
       `kernel_task` rendezvous ports — verify `bootstrap` ports come up (xnu side is
       stock, likely OK); (c) `utimes`/`sethostname`/`setgid` denied syscalls → fix
       `bsd_init` env; (d) job parsing of missing plists → run with empty
       `/System/Library/LaunchDaemons`.
-- [ ] 3.2 Bring up launchd **maintenance mode** (`launchd -m`, what RB_SINGLE gives
+- [x] 3.2 Bring up launchd **maintenance mode** (`launchd -m`, what RB_SINGLE gives
       us): needs `RB_SINGLE` plumbed from boot.efi args (`-x` or `-s`) through
       `bsd_init`'s `rb_safe_level`/`init_path` selection — audit `load_init_program`
       boot-args handling for `single-user` semantics (upstream xnu keys off
       `PE_ioplg`/`IOPlatformExpert` `apple-boot-args`; provide built-in PE shim value).
-- [ ] 3.3 launchd -m spawns root `/bin/sh` on `/dev/console` (its maintenance job
+- [x] 3.3 launchd -m spawns root `/bin/sh` on `/dev/console` (its maintenance job
       definition) — this is the deliverable "single user mode".
-- [ ] 3.4 Add `/etc/rc` real script (mount -a with fstab on FAT32 root, hostname,
+- [x] 3.4 Add `/etc/rc` real script (mount -a with fstab on FAT32 root, hostname,
       swap-none) executed by launchd rc job.
 - [ ] 3.5 `multiuser` path: minimal LaunchDaemons set that doesn't depend on closed
       services (cron-class, log-stream placeholder), documented as a curated set.

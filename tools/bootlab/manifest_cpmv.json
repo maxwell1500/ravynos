@@ -334,6 +334,26 @@
       "comment": "dynamic sleep (BSD/bin/sleep: sleep.c); the conformance runner and any script that paces work needs it, and the image shipped none"
     },
     {
+      "path": "etc/rc",
+      "file": "../../BSD/etc/rc",
+      "comment": "minimal launchd runcom script"
+    },
+    {
+      "path": "etc/fstab",
+      "file": "../../BSD/etc/fstab",
+      "comment": "bootlab fstab without speculative devices"
+    },
+    {
+      "path": "bin/hostname",
+      "file": "work/hostname",
+      "comment": "repo-built hostname utility required by /etc/rc"
+    },
+    {
+      "path": "sbin/mount",
+      "file": "work/mount",
+      "comment": "repo-built mount utility required by /etc/rc"
+    },
+    {
       "path": "System/Library/CoreServices/WindowServer.app",
       "file": "work/WindowServer.app.tar.gz",
       "comment": "WindowServer app bundle built by CoreServices/WindowServer/Makefile; Mach-O 64-bit executable x86_64; staged as tar.gz archive"

@@ -1,0 +1,3 @@
+# Bootlab's root is the already-mounted FAT32 image.
+# No additional filesystem entries are needed; mount -a has nothing to do.
+# Swap is intentionally not configured: this image has no swap device.

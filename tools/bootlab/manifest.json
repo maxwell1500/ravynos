@@ -97,9 +97,26 @@
     { "path": "bin/mv",
       "file": "work/mv_dyn",
       "comment": "P1 addition: see bin/mkdir" },
-    { "path": "etc/rc",
-      "asset": "etc/rc",
-      "comment": "non-binary; kept for tree fidelity.  README records that the program this file used to name is not in the tree and the path is dead." },
+    {
+      "path": "etc/rc",
+      "file": "../../BSD/etc/rc",
+      "comment": "minimal launchd runcom script"
+    },
+    {
+      "path": "etc/fstab",
+      "file": "../../BSD/etc/fstab",
+      "comment": "bootlab fstab without speculative devices"
+    },
+    {
+      "path": "bin/hostname",
+      "file": "work/hostname",
+      "comment": "repo-built hostname utility required by /etc/rc"
+    },
+    {
+      "path": "sbin/mount",
+      "file": "work/mount",
+      "comment": "repo-built mount utility required by /etc/rc"
+    },
     { "path": "usr/lib/dyld",
       "file": "../../Libraries/dyld/dyld/dyld",
       "comment": "the source-built MH_DYLINKER (0 undefined, 0 binds).  NOT assets/usr/lib/dyld, which was a 988,088-byte DYLIB the kernel rejects with EXEC_EXIT_REASON_BAD_MACHO before dyld runs (BOOT-PLAN 15.6) and which is now quarantined." },

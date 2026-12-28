@@ -4,6 +4,7 @@
   python3 tools/bootlab/boot.py --img work/boot.img --mode full [--window 210]
 
 Modes:  split    boot.efi -s                     (split CR3 user/kernel page tables)
+        single   boot.efi -s                     (RB_SINGLE single-user)
         full     no -s                            (shared CR3)
         fallback boot.efi -s -no_shared_cr3       (legacy workaround)
 
@@ -31,6 +32,8 @@ BOOT_BASE = ("fs0:\\System\\Library\\CoreServices\\boot.efi -v serial=3 "
              "-no_compat_check cpus=1 quiet_boot=1")
 
 def boot_cmd(mode):
+    if mode == "single":
+        return BOOT_BASE + " -s"
     if mode == "split":
         return BOOT_BASE + " -s"
     if mode == "fallback":
@@ -42,13 +45,14 @@ def boot_cmd(mode):
 def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("--img", default=os.path.join(HERE, "work", "boot.img"))
-    ap.add_argument("--mode", default="full", choices=["split", "full", "fallback"])
+    ap.add_argument("--mode", default="full", choices=["split", "single", "full", "fallback"])
     ap.add_argument("--window", type=int, default=210,
                     help="seconds to watch serial after boot cmd sent")
     ap.add_argument("--out", default=None,
                     help="serial log path (default work/serial_<mode>.log)")
+    ap.add_argument("--command", help="send this command when the root shell prompt appears")
     args = ap.parse_args()
-
+    command_sent = False
     work = os.path.join(HERE, "work")
     os.makedirs(work, exist_ok=True)
     img = os.path.abspath(args.img)
@@ -153,6 +157,10 @@ def main():
                         f.write(data)
                 except OSError:
                     pass
+                if args.command and not command_sent and b"# " in output:
+                    sock.sendall(args.command.encode() + b"\r\n")
+                    command_sent = True
+                    print("shell command sent: %s" % args.command, flush=True)
                 if b"Shell>" in output and not sent:
                     time.sleep(5)
                     sock.sendall(cmd)

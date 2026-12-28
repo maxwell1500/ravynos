@@ -484,6 +484,7 @@ static const char DEFAULT_CMDLINE[] =
  */
 static char g_cpus_digits[12];   /* "" = keep the default */
 static int g_nofleet = 0;
+static int g_single_user = 0;
 
 static void fill_cmdline(char *dst)
 {
@@ -512,6 +513,11 @@ static void fill_cmdline(char *dst)
 		const char *nf = " nofleet=1";
 		while (*nf)
 			dst[cn++] = *nf++;
+	}
+	if (g_single_user && cn + 3 < BOOT_LINE_LENGTH - 1) {
+		const char *su = " -s";
+		while (*su)
+			dst[cn++] = *su++;
 	}
 	dst[cn] = 0;
 }
@@ -556,6 +562,14 @@ static void parse_cpus_arg(void *opts, u32 len)
 		    norm[j + 3] == 'l' && norm[j + 4] == 'e' && norm[j + 5] == 'e' &&
 		    norm[j + 6] == 't') {
 			g_nofleet = 1;
+			break;
+		}
+	}
+	for (u32 j = 0; j + 2 <= on; j++) {
+		if ((j == 0 || norm[j - 1] == ' ') &&
+		    norm[j] == '-' && norm[j + 1] == 's' &&
+		    (j + 2 == on || norm[j + 2] == ' ')) {
+			g_single_user = 1;
 			break;
 		}
 	}

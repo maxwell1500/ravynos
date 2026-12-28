@@ -9989,8 +9989,13 @@
     },
     {
       "path": "etc/rc",
-      "text": "#!/bin/sh\n# ravynOS /etc/rc\n#\n# launchctl's System session runs this once the LaunchDaemons are loaded\n# (BSD/bin/launchctl/launchctl.c: runcom() -> execl(/bin/sh, \"sh\", \"/etc/rc\")).\n# It is the BSD \"runcom\" phase: post-daemon system configuration.\n#\n# On ravynOS the root is a pre-built image: the filesystems are already\n# mounted, there is no fsck, and hostname/network/console settings are applied\n# by launchd or compiled in.  There is genuinely nothing to configure at this\n# phase, so this script reports that it ran and returns success.  Add rc-time\n# setup here if ravynOS ever needs it; keep the exit status 0 so the System\n# session completes and the agent scan (Dock, Filer) runs.\n# Network bring-up.  The e1000 driver attaches en0 at boot but the link has\n# no address, so nothing can send a packet (the compat fixture had to seed\n# an address itself).  Give it one unconditionally first -- under QEMU's\n# SLIRP, 10.0.2.15/24 is inside the host network QEMU exports (10.0.2.0/24)\n# and doubles as the DHCP broadcast target for dhclient's DISCOVER.  Then\n# ask dhclient for the real SLIRP lease: it overwrites the address via\n# SIOCAIFADDR and rewrites /etc/resolv.conf from the server's DNS options,\n# which is what Firefox needs to resolve example.com.  dhclient failing\n# (no OFFER) must not fail the System session: the seed address stays\n# usable and /etc/resolv.conf ships with the SLIRP nameserver already.\nifconfig en0 up\nifconfig en0 10.0.2.15 netmask 255.255.255.0\ndhclient en0 || echo \"-=- dhclient: no lease, kept seed address -=-\"\necho \"-=- rc complete -=-\"\n",
-      "comment": "system rc, run by launchctl's System session after LaunchDaemons"
+      "file": "../../BSD/etc/rc",
+      "comment": "minimal launchd runcom script"
+    },
+    {
+      "path": "etc/fstab",
+      "file": "../../BSD/etc/fstab",
+      "comment": "bootlab fstab without speculative devices"
     },
     {
       "path": "etc/fonts/fonts.conf",
