@@ -10,6 +10,11 @@ THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR IMPLI
 #import <Foundation/NSRaise.h>
 #import <Foundation/NSNumber.h>
 #import <Foundation/NSArray.h>
+#import <Foundation/NSCoder.h>
+#import <CoreFoundation/CFLocale.h>
+#import <CoreFoundation/CFString.h>
+#import <CoreFoundation/CFArray.h>
+#import <CoreFoundation/CFDictionary.h>
 
 #include <locale.h>
 
@@ -33,6 +38,79 @@ NSString * const NSLocaleCollationIdentifier=@"NSLocaleCollationIdentifier";
 NSString * const NSCurrentLocaleDidChangeNotification=@"NSCurrentLocaleDidChangeNotification";
 
 BOOL NSCurrentLocaleIsMetric();
+
+static CFStringRef copyCFStringFromNSString(NSString *str) {
+   if (str == nil)
+    return NULL;
+   NSUInteger len = [str length];
+   unichar stackBuf[256];
+   unichar *buf = (len <= 256) ? stackBuf : NSZoneMalloc(NULL, len * sizeof(unichar));
+   if (len > 0)
+    [str getCharacters:buf range:NSMakeRange(0, len)];
+   CFStringRef res = CFStringCreateWithCharacters(kCFAllocatorDefault, buf, (CFIndex)len);
+   if (buf != stackBuf)
+    NSZoneFree(NULL, buf);
+   return res;
+}
+
+static NSString *nsStringFromCFString(CFStringRef cfStr) {
+   if (cfStr == NULL)
+    return nil;
+   CFIndex len = CFStringGetLength(cfStr);
+   if (len == 0)
+    return @"";
+   unichar stackBuf[256];
+   unichar *buf = (len <= 256) ? stackBuf : NSZoneMalloc(NULL, (NSUInteger)len * sizeof(unichar));
+   CFStringGetCharacters(cfStr, CFRangeMake(0, len), buf);
+   NSString *res = [NSString stringWithCharacters:buf length:(NSUInteger)len];
+   if (buf != stackBuf)
+    NSZoneFree(NULL, buf);
+   return res;
+}
+
+static NSArray *nsStringArrayFromCFArray(CFArrayRef cfArr) {
+   if (cfArr == NULL)
+    return [NSArray array];
+   CFIndex count = CFArrayGetCount(cfArr);
+   NSMutableArray *result = [NSMutableArray arrayWithCapacity:(NSUInteger)count];
+   for (CFIndex i = 0; i < count; i++) {
+    CFTypeRef val = CFArrayGetValueAtIndex(cfArr, i);
+    if (val != NULL && CFGetTypeID(val) == CFStringGetTypeID()) {
+     NSString *s = nsStringFromCFString((CFStringRef)val);
+     if (s != nil)
+      [result addObject:s];
+    }
+   }
+   return result;
+}
+
+static CFStringRef cfLocaleKeyForNSLocaleKey(id key) {
+   if ([key isEqual:NSLocaleIdentifier]) return kCFLocaleIdentifier;
+   if ([key isEqual:NSLocaleLanguageCode]) return kCFLocaleLanguageCode;
+   if ([key isEqual:NSLocaleCountryCode]) return kCFLocaleCountryCode;
+   if ([key isEqual:NSLocaleScriptCode]) return kCFLocaleScriptCode;
+   if ([key isEqual:NSLocaleVariantCode]) return kCFLocaleVariantCode;
+   if ([key isEqual:NSLocaleCalendar]) return kCFLocaleCalendarIdentifier;
+   if ([key isEqual:NSLocaleCollationIdentifier]) return kCFLocaleCollationIdentifier;
+   if ([key isEqual:NSLocaleCurrencyCode]) return kCFLocaleCurrencyCode;
+   if ([key isEqual:NSLocaleCurrencySymbol]) return kCFLocaleCurrencySymbol;
+   if ([key isEqual:NSLocaleDecimalSeparator]) return kCFLocaleDecimalSeparator;
+   if ([key isEqual:NSLocaleGroupingSeparator]) return kCFLocaleGroupingSeparator;
+   if ([key isEqual:NSLocaleUsesMetricSystem]) return kCFLocaleUsesMetricSystem;
+   if ([key isEqual:NSLocaleMeasurementSystem]) return kCFLocaleMeasurementSystem;
+   if ([key isEqual:NSLocaleExemplarCharacterSet]) return kCFLocaleExemplarCharacterSet;
+   return NULL;
+}
+
+@interface _NSAutoupdatingLocale : NSLocale
+@end
+
+@implementation _NSAutoupdatingLocale
+- (NSString *)localeIdentifier { return [[NSLocale currentLocale] localeIdentifier]; }
+- (id)objectForKey:(id)key { return [[NSLocale currentLocale] objectForKey:key]; }
+- (NSString *)displayNameForKey:(id)key value:(id)value { return [[NSLocale currentLocale] displayNameForKey:key value:value]; }
+- (id)copyWithZone:(NSZone *)zone { return [self retain]; }
+@end
 
 @implementation NSLocale
 
@@ -69,18 +147,32 @@ static NSLocale *_sharedCurrentLocale = nil;
 }
 
 +autoupdatingCurrentLocale {
-   NSUnimplementedMethod();
-   return 0;
+   static _NSAutoupdatingLocale *sharedAutoupdating = nil;
+   @synchronized(self) {
+    if (sharedAutoupdating == nil)
+     sharedAutoupdating = [[_NSAutoupdatingLocale alloc] init];
+   }
+   return sharedAutoupdating;
 }
 
 +(NSArray *)availableLocaleIdentifiers {
-   NSUnimplementedMethod();
-   return 0;
+   CFArrayRef cfArr = CFLocaleCopyAvailableLocaleIdentifiers();
+   NSArray *res = nsStringArrayFromCFArray(cfArr);
+   if (cfArr != NULL) CFRelease(cfArr);
+   return res;
 }
 
 +(NSString *)canonicalLocaleIdentifierFromString:(NSString *)string {
-   NSUnimplementedMethod();
-   return 0;
+   if (string == nil)
+    return nil;
+   CFStringRef cfIn = copyCFStringFromNSString(string);
+   CFStringRef cfOut = CFLocaleCreateCanonicalLocaleIdentifierFromString(kCFAllocatorDefault, cfIn);
+   NSString *res = nsStringFromCFString(cfOut);
+   if (cfOut != NULL) CFRelease(cfOut);
+   if (cfIn != NULL) CFRelease(cfIn);
+   if (res == nil)
+    res = [string stringByReplacingOccurrencesOfString:@"-" withString:@"_"];
+   return res;
 }
 
 +(NSDictionary *)componentsFromLocaleIdentifier:(NSString *)identifier {
@@ -94,33 +186,86 @@ static NSLocale *_sharedCurrentLocale = nil;
 }
 
 +(NSString *)localeIdentifierFromComponents:(NSDictionary *)components {
-   NSUnimplementedMethod();
-   return 0;
+   if (components == nil || [components count] == 0)
+    return @"";
+
+   CFMutableDictionaryRef cfDict = CFDictionaryCreateMutable(kCFAllocatorDefault, 0,
+                                                             &kCFTypeDictionaryKeyCallBacks,
+                                                             &kCFTypeDictionaryValueCallBacks);
+   NSEnumerator *e = [components keyEnumerator];
+   id key;
+   while ((key = [e nextObject]) != nil) {
+    id val = [components objectForKey:key];
+    if (![val isKindOfClass:[NSString class]])
+     continue;
+    CFStringRef cfKey = cfLocaleKeyForNSLocaleKey(key);
+    CFStringRef ownedKey = NULL;
+    if (cfKey == NULL && [key isKindOfClass:[NSString class]]) {
+     ownedKey = copyCFStringFromNSString((NSString *)key);
+     cfKey = ownedKey;
+    }
+    CFStringRef cfVal = copyCFStringFromNSString((NSString *)val);
+    if (cfKey != NULL && cfVal != NULL)
+     CFDictionarySetValue(cfDict, cfKey, cfVal);
+    if (cfVal != NULL) CFRelease(cfVal);
+    if (ownedKey != NULL) CFRelease(ownedKey);
+   }
+
+   CFStringRef cfIdent = CFLocaleCreateLocaleIdentifierFromComponents(kCFAllocatorDefault, cfDict);
+   NSString *result = nsStringFromCFString(cfIdent);
+   if (cfIdent != NULL) CFRelease(cfIdent);
+   if (cfDict != NULL) CFRelease(cfDict);
+
+   if (result != nil)
+    return result;
+
+   NSString *lang = [components objectForKey:NSLocaleLanguageCode];
+   NSString *script = [components objectForKey:NSLocaleScriptCode];
+   NSString *country = [components objectForKey:NSLocaleCountryCode];
+   NSString *variant = [components objectForKey:NSLocaleVariantCode];
+   NSMutableString *built = [NSMutableString string];
+   if (lang != nil) [built appendString:lang];
+   if (script != nil) [built appendFormat:@"_%@", script];
+   if (country != nil) [built appendFormat:@"_%@", country];
+   if (variant != nil) [built appendFormat:@"_%@", variant];
+   return built;
 }
 
 +(NSArray *)ISOCountryCodes {
-   NSUnimplementedMethod();
-   return 0;
+   CFArrayRef cfArr = CFLocaleCopyISOCountryCodes();
+   NSArray *res = nsStringArrayFromCFArray(cfArr);
+   if (cfArr != NULL) CFRelease(cfArr);
+   return res;
 }
 
 +(NSArray *)ISOLanguageCodes {
-   NSUnimplementedMethod();
-   return 0;
+   CFArrayRef cfArr = CFLocaleCopyISOLanguageCodes();
+   NSArray *res = nsStringArrayFromCFArray(cfArr);
+   if (cfArr != NULL) CFRelease(cfArr);
+   return res;
 }
 
 +(NSArray *)ISOCurrencyCodes {
-   NSUnimplementedMethod();
-   return 0;
+   CFArrayRef cfArr = CFLocaleCopyISOCurrencyCodes();
+   NSArray *res = nsStringArrayFromCFArray(cfArr);
+   if (cfArr != NULL) CFRelease(cfArr);
+   return res;
 }
 
 +(NSArray *)commonISOCurrencyCodes {
-   NSUnimplementedMethod();
-   return 0;
+   CFArrayRef cfArr = CFLocaleCopyCommonISOCurrencyCodes();
+   NSArray *res = nsStringArrayFromCFArray(cfArr);
+   if (cfArr != NULL) CFRelease(cfArr);
+   return res;
 }
 
 +(NSArray *)preferredLanguages {
-   NSUnimplementedMethod();
-   return 0;
+   CFArrayRef cfArr = CFLocaleCopyPreferredLanguages();
+   NSArray *res = nsStringArrayFromCFArray(cfArr);
+   if (cfArr != NULL) CFRelease(cfArr);
+   if ([res count] == 0)
+    return [NSArray arrayWithObject:@"en"];
+   return res;
 }
 
 -initWithLocaleIdentifier:(NSString *)identifier {
@@ -150,7 +295,10 @@ static NSLocale *_sharedCurrentLocale = nil;
 }
 
 -(void)encodeWithCoder:(NSCoder *)coder {
-   NSUnimplementedMethod();
+   if ([coder allowsKeyedCoding])
+    [coder encodeObject:[self localeIdentifier] forKey:@"NS.identifier"];
+   else
+    [coder encodeObject:[self localeIdentifier]];
 }
 
 -initWithCoder:(NSCoder *)coder {
@@ -172,8 +320,33 @@ static NSLocale *_sharedCurrentLocale = nil;
 }
 
 -(NSString *)displayNameForKey:key value:value {
-   NSUnimplementedMethod();
-   return 0;
+   if (![value isKindOfClass:[NSString class]])
+    return nil;
+
+   CFStringRef cfKey = cfLocaleKeyForNSLocaleKey(key);
+   CFStringRef ownedKey = NULL;
+   if (cfKey == NULL && [key isKindOfClass:[NSString class]]) {
+    ownedKey = copyCFStringFromNSString((NSString *)key);
+    cfKey = ownedKey;
+   }
+   if (cfKey == NULL)
+    return nil;
+
+   CFStringRef cfIdent = copyCFStringFromNSString([self localeIdentifier]);
+   CFLocaleRef cfLoc = (cfIdent != NULL) ? CFLocaleCreate(kCFAllocatorDefault, cfIdent) : CFLocaleCopyCurrent();
+   CFStringRef cfVal = copyCFStringFromNSString((NSString *)value);
+
+   CFStringRef cfDisp = (cfLoc != NULL && cfVal != NULL)
+      ? CFLocaleCopyDisplayNameForPropertyValue(cfLoc, cfKey, cfVal)
+      : NULL;
+   NSString *result = nsStringFromCFString(cfDisp);
+
+   if (cfDisp != NULL) CFRelease(cfDisp);
+   if (cfVal != NULL) CFRelease(cfVal);
+   if (cfLoc != NULL) CFRelease(cfLoc);
+   if (cfIdent != NULL) CFRelease(cfIdent);
+   if (ownedKey != NULL) CFRelease(ownedKey);
+   return result;
 }
 
 -(NSString *)description

@@ -7,14 +7,24 @@ The above copyright notice and this permission notice shall be included in all c
 THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY, FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM, OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE SOFTWARE. */
 
 #import <Foundation/Foundation.h>
+#import <Foundation/NSURLHandle.h>
 #import <CoreFoundation/CoreFoundation.h>
 #import <Foundation/NSKeyedUnarchiver.h>
 #import <Foundation/NSKeyedArchiver.h>
 #import <Foundation/NSRaise.h>
+#import <objc/runtime.h>
 #include <errno.h>
 #include <string.h>
 #include <sys/stat.h>
 #include <unistd.h>
+
+@interface NSObject (NSURLClient)
+- (void)URL:(NSURL *)sender resourceDataDidBecomeAvailable:(NSData *)newBytes;
+- (void)URLResourceDidFinishLoading:(NSURL *)sender;
+- (void)URL:(NSURL *)sender resourceDidFailLoadingWithReason:(NSString *)reason;
+@end
+
+static char kNSURLPropertiesKey;
 
 NSString * const NSURLFileScheme=@"file";
 
@@ -816,8 +826,18 @@ static NSMutableString *AssembleResourceSpecifier( NSMutableString *result, NSSt
 }
 
 -propertyForKey:(NSString *)key {
-   NSUnimplementedMethod();
-   return nil;
+   if(key==nil)
+    return nil;
+   id result=nil;
+   @synchronized(self){
+    NSMutableDictionary *props=objc_getAssociatedObject(self,&kNSURLPropertiesKey);
+    result=[[[props objectForKey:key] retain] autorelease];
+   }
+   if(result==nil && [self isFileURL]){
+    NSDictionary *attrs=[[NSFileManager defaultManager] attributesOfItemAtPath:[self path] error:NULL];
+    result=[attrs objectForKey:key];
+   }
+   return result;
 }
 
 -(NSString *)scheme 
@@ -1111,27 +1131,64 @@ static BOOL _NSURLHasSuffixCaseInsensitive(const char *s, const char *suf) {
 }
 
 -(BOOL)setProperty:property forKey:(NSString *)key {
-   NSUnimplementedMethod();
-   return NO;
+   if(key==nil)
+    return NO;
+   @synchronized(self){
+    NSMutableDictionary *props=objc_getAssociatedObject(self,&kNSURLPropertiesKey);
+    if(props==nil){
+     if(property==nil)
+      return YES;
+     props=[NSMutableDictionary dictionary];
+     objc_setAssociatedObject(self,&kNSURLPropertiesKey,props,OBJC_ASSOCIATION_RETAIN);
+    }
+    if(property!=nil)
+     [props setObject:property forKey:key];
+    else
+     [props removeObjectForKey:key];
+   }
+   return YES;
 }
 
 -(BOOL)setResourceData:(NSData *)data {
-   NSUnimplementedMethod();
+   if([self isFileURL]){
+    NSString *p=[self path];
+    if(p!=nil)
+     return [data writeToFile:p atomically:YES];
+   }
    return NO;
 }
 
 -(NSData *)resourceDataUsingCache:(BOOL)useCache {
-   NSUnimplementedMethod();
-   return nil;
+   if([self isFileURL]){
+    NSString *p=[self path];
+    if(p!=nil)
+     return [NSData dataWithContentsOfFile:p];
+    return nil;
+   }
+   NSURLRequestCachePolicy policy=useCache?NSURLRequestUseProtocolCachePolicy:NSURLRequestReloadIgnoringCacheData;
+   NSURLRequest *req=[NSURLRequest requestWithURL:self cachePolicy:policy timeoutInterval:60.0];
+   return [NSURLConnection sendSynchronousRequest:req returningResponse:NULL error:NULL];
 }
 
 -(NSURLHandle *)URLHandleUsingCache:(BOOL)useCache {
-   NSUnimplementedMethod();
-   return nil;
+   (void)useCache;
+   return [[[NSURLHandle alloc] init] autorelease];
 }
 
 -(void)loadResourceDataNotifyingClient:client usingCache:(BOOL)useCache {
-   NSUnimplementedMethod();
+   if(client==nil)
+    return;
+   NSData *data=[self resourceDataUsingCache:useCache];
+   if(data!=nil){
+    if([client respondsToSelector:@selector(URL:resourceDataDidBecomeAvailable:)])
+     [client URL:self resourceDataDidBecomeAvailable:data];
+    if([client respondsToSelector:@selector(URLResourceDidFinishLoading:)])
+     [client URLResourceDidFinishLoading:self];
+   }
+   else {
+    if([client respondsToSelector:@selector(URL:resourceDidFailLoadingWithReason:)])
+     [client URL:self resourceDidFailLoadingWithReason:@"Unable to load URL resource"];
+   }
 }
 
 

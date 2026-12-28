@@ -329,10 +329,12 @@ CGContextRef CGDisplayGetDrawingContext(CGDirectDisplayID display) {
         int height = q[1];
         int format = q[2];
 
+        CGColorSpaceRef space = CGDisplayCopyColorSpace(display);
         CGContextRef ctx = (CGContextRef)[[[O2Context_builtin alloc]
             initWithBytes:(p+sizeof(int)*6) width:width height:height
-            bitsPerComponent:8 bytesPerRow:width*4 colorSpace:CGColorSpaceCreateDeviceRGB()
+            bitsPerComponent:8 bytesPerRow:width*4 colorSpace:space
             bitmapInfo:format releaseCallback:NULL releaseInfo:NULL] retain];
+        CGColorSpaceRelease(space);
 
         // cache it so we can release later. we support up to 8 captured displays
         if(__displayContexts == NULL) 
@@ -478,11 +480,22 @@ void CGRestorePermanentDisplayConfiguration(void) {
 }
 
 CGError CGConfigureDisplayStereoOperation(CGDisplayConfigRef config, CGDirectDisplayID display, boolean_t stereo, boolean_t forceBlueLine) {
-    return kCGErrorFailure; // not implemented
+    (void)forceBlueLine;
+    if(config == NULL || config->inner == NULL || display == kCGNullDirectDisplay)
+        return kCGErrorIllegalArgument;
+    if(!stereo)
+        return kCGErrorSuccess;
+    return kCGErrorFailure;
 }
 
 CGError CGDisplaySetStereoOperation(CGDirectDisplayID display, boolean_t stereo, boolean_t forceBlueLine, CGConfigureOption option) {
-    return kCGErrorFailure; // not implemented
+    (void)forceBlueLine;
+    (void)option;
+    if(display == kCGNullDirectDisplay)
+        return kCGErrorIllegalArgument;
+    if(!stereo)
+        return kCGErrorSuccess;
+    return kCGErrorFailure;
 }
 
 CGError CGConfigureDisplayWithDisplayMode(CGDisplayConfigRef config, CGDirectDisplayID display, CGDisplayModeRef mode, CFDictionaryRef options) {
@@ -506,8 +519,16 @@ CGError CGConfigureDisplayWithDisplayMode(CGDisplayConfigRef config, CGDirectDis
 
 // Getting the Display Configuration
 CGColorSpaceRef CGDisplayCopyColorSpace(CGDirectDisplayID display) {
-    // FIXME: implement this properly, then use it in drawing ctx/image for rect
-    return CGColorSpaceRetain(CGColorSpaceCreateDeviceRGB());
+    if(display != kCGNullDirectDisplay) {
+        CGDisplayModeRef mode = CGDisplayCopyDisplayMode(display);
+        if(mode != NULL) {
+            uint32_t depth = mode->depth;
+            CGDisplayModeRelease(mode);
+            if(depth > 0 && depth <= 8)
+                return CGColorSpaceCreateDeviceGray();
+        }
+    }
+    return CGColorSpaceCreateDeviceRGB();
 }
 
 boolean_t CGDisplayIsActive(CGDirectDisplayID display) {
@@ -515,7 +536,8 @@ boolean_t CGDisplayIsActive(CGDirectDisplayID display) {
 }
 
 boolean_t CGDisplayIsAlwaysInMirrorSet(CGDirectDisplayID display) {
-    return FALSE;
+    return (CGDisplayStateFlags(display) & (kWSDisplayMirrored | kWSDisplayHWMirror)) ==
+           (kWSDisplayMirrored | kWSDisplayHWMirror);
 }
 
 boolean_t CGDisplayIsAsleep(CGDirectDisplayID display) {
@@ -543,7 +565,7 @@ boolean_t CGDisplayIsOnline(CGDirectDisplayID display) {
 }
 
 boolean_t CGDisplayIsStereo(CGDirectDisplayID display) {
-    return FALSE; // not implemented
+    return (CGDisplayStateFlags(display) & kWSDisplayStereo) != 0;
 }
 
 CGDirectDisplayID CGDisplayMirrorsDisplay(CGDirectDisplayID display) {
@@ -1092,7 +1114,7 @@ void CGGetLastMouseDelta(int32_t *deltaX, int32_t *deltaY) {
 
 // WindowServer info
 CFDictionaryRef CGSessionCopyCurrentDictionary(void) {
-
+    return NULL;
 }
 
 // This function resolves the bootstrap service and returns a port with send rights

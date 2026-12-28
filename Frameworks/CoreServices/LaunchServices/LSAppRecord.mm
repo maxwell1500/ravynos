@@ -37,21 +37,33 @@
 }
 
 -initWithURL:(NSURL *)appURL {
+    if(appURL == nil)
+        return nil;
+
     NSFileManager *fm = [NSFileManager defaultManager];
     NSString *appPath = [appURL path];
+    if(appPath == nil)
+        return nil;
+
     NSDictionary *attributes = [fm fileAttributesAtPath:appPath traverseLink:NO];
+    BOOL isDir = NO;
+    BOOL exists = [fm fileExistsAtPath:appPath isDirectory:&isDir];
+
+    self = [super init];
+    if(self == nil)
+        return nil;
 
     _version = 1;
     _URL = [appURL copy];
     _URLSchemes = nil;
     _documentTypes = nil;
     _arguments = nil;
-    _lastModified = [[attributes fileModificationDate] timeIntervalSince1970];
+    _lastModified = attributes ? [[attributes fileModificationDate] timeIntervalSince1970] : 0;
 
-    if([attributes fileType] == NSFileTypeDirectory)
+    if(exists && (isDir || [[attributes fileType] isEqualToString:NSFileTypeDirectory]))
         return [self initWithBundle:[NSBundle bundleWithPath:appPath]];
-    
-    if([[appURL pathExtension] isEqualToString:@"desktop"])
+
+    if([[appURL pathExtension] caseInsensitiveCompare:@"desktop"] == NSOrderedSame)
         return [self initWithDesktopFile:appPath];
 
     if(!_name)
@@ -59,76 +71,227 @@
     return self;
 }
 
+static NSArray *_LSStringArrayValue(id obj) {
+    if([obj isKindOfClass:[NSArray class]]) {
+        NSMutableArray *out = [NSMutableArray arrayWithCapacity:[obj count]];
+        for(id item in (NSArray *)obj) {
+            if([item isKindOfClass:[NSString class]] && [(NSString *)item length] > 0)
+                [out addObject:item];
+        }
+        return out;
+    }
+    if([obj isKindOfClass:[NSString class]] && [(NSString *)obj length] > 0)
+        return [NSArray arrayWithObject:obj];
+    return nil;
+}
+
+static NSString *_LSNormalizedBundleRole(id rawRole) {
+    if(![rawRole isKindOfClass:[NSString class]])
+        return @"Editor";
+    NSString *trimmed = [(NSString *)rawRole stringByTrimmingCharactersInSet:
+        [NSCharacterSet whitespaceAndNewlineCharacterSet]];
+    if([trimmed length] == 0)
+        return @"Editor";
+    NSString *lower = [trimmed lowercaseString];
+    if([lower isEqualToString:@"editor"]) return @"Editor";
+    if([lower isEqualToString:@"viewer"]) return @"Viewer";
+    if([lower isEqualToString:@"shell"]) return @"Shell";
+    if([lower isEqualToString:@"none"]) return @"None";
+    if([lower isEqualToString:@"qlgenerator"]) return @"QLGenerator";
+    if([lower isEqualToString:@"mdimporter"]) return @"MDImporter";
+    return trimmed;
+}
+
 -initWithBundle:(NSBundle *)app {
-    NSDictionary *properties = [app localizedInfoDictionary];
+    if(app == nil)
+        return nil;
+    if(_version == 0) {
+        self = [super init];
+        if(self == nil)
+            return nil;
+        _version = 1;
+        _URL = [[NSURL fileURLWithPath:[app bundlePath]] copy];
+    }
 
-    _name = [properties objectForKey:@"CFBundleDisplayName"];
+    NSDictionary *info = [app infoDictionary];
+    NSDictionary *loc = [app localizedInfoDictionary];
+
+    _name = [loc objectForKey:@"CFBundleDisplayName"];
     if(!_name)
-        [properties objectForKey:@"CFBundleName"];
+        _name = [info objectForKey:@"CFBundleDisplayName"];
+    if(!_name)
+        _name = [loc objectForKey:@"CFBundleName"];
+    if(!_name)
+        _name = [info objectForKey:@"CFBundleName"];
+    if(!_name)
+        _name = [info objectForKey:@"CFBundleExecutable"];
+    if(!_name && _URL)
+        _name = [[_URL lastPathComponent] stringByDeletingPathExtension];
 
-    _documentTypes = [properties objectForKey:@"CFBundleDocumentTypes"];
-    _URLSchemes = [properties objectForKey:@"CFBundleURLTypes"];
+    NSArray *rawDocTypes = [info objectForKey:@"CFBundleDocumentTypes"];
+    if(rawDocTypes == nil)
+        rawDocTypes = [loc objectForKey:@"CFBundleDocumentTypes"];
+
+    if([rawDocTypes isKindOfClass:[NSArray class]]) {
+        NSMutableArray *scannedDocTypes = [NSMutableArray arrayWithCapacity:[rawDocTypes count]];
+        for(id entry in rawDocTypes) {
+            if(![entry isKindOfClass:[NSDictionary class]])
+                continue;
+            NSMutableDictionary *docType = [entry mutableCopy];
+
+            [docType setObject:_LSNormalizedBundleRole([docType objectForKey:@"CFBundleTypeRole"])
+                        forKey:@"CFBundleTypeRole"];
+
+            NSMutableArray *utis = [NSMutableArray array];
+            NSArray *declared = _LSStringArrayValue([docType objectForKey:@"LSItemContentTypes"]);
+            if(declared != nil) {
+                for(NSString *u in declared) {
+                    if(![utis containsObject:u])
+                        [utis addObject:u];
+                }
+            }
+
+            NSArray *extensions = _LSStringArrayValue([docType objectForKey:@"CFBundleTypeExtensions"]);
+            if(extensions != nil) {
+                [docType setObject:extensions forKey:@"CFBundleTypeExtensions"];
+                for(NSString *ext in extensions) {
+                    if([ext isEqualToString:@"*"])
+                        continue;
+                    CFStringRef uti = UTTypeCreatePreferredIdentifierForTag(
+                        kUTTagClassFilenameExtension, (__bridge CFStringRef)ext, NULL);
+                    if(uti != NULL) {
+                        NSString *s = (__bridge_transfer NSString *)uti;
+                        if([s length] > 0 && ![utis containsObject:s])
+                            [utis addObject:s];
+                    }
+                }
+            }
+
+            NSArray *mimeTypes = _LSStringArrayValue([docType objectForKey:@"CFBundleTypeMIMETypes"]);
+            if(mimeTypes != nil) {
+                NSMutableArray *normMimes = [NSMutableArray arrayWithCapacity:[mimeTypes count]];
+                for(NSString *rawMime in mimeTypes) {
+                    NSString *mime = [[rawMime stringByTrimmingCharactersInSet:
+                        [NSCharacterSet whitespaceAndNewlineCharacterSet]] lowercaseString];
+                    if([mime length] == 0)
+                        continue;
+                    if(![normMimes containsObject:mime])
+                        [normMimes addObject:mime];
+                    if([mime isEqualToString:@"*"] || [mime isEqualToString:@"*/*"])
+                        continue;
+                    CFStringRef uti = UTTypeCreatePreferredIdentifierForTag(
+                        kUTTagClassMIMEType, (__bridge CFStringRef)mime, NULL);
+                    if(uti != NULL) {
+                        NSString *s = (__bridge_transfer NSString *)uti;
+                        if([s length] > 0 && ![utis containsObject:s])
+                            [utis addObject:s];
+                    }
+                }
+                [docType setObject:normMimes forKey:@"CFBundleTypeMIMETypes"];
+            }
+
+            if([utis count] > 0)
+                [docType setObject:utis forKey:@"LSItemContentTypes"];
+
+            [scannedDocTypes addObject:docType];
+        }
+        _documentTypes = scannedDocTypes;
+    }
+
+    NSArray *rawURLSchemes = [info objectForKey:@"CFBundleURLTypes"];
+    if(rawURLSchemes == nil)
+        rawURLSchemes = [loc objectForKey:@"CFBundleURLTypes"];
+    if([rawURLSchemes isKindOfClass:[NSArray class]])
+        _URLSchemes = [rawURLSchemes copy];
+
     return self;
 }
 
 -initWithDesktopFile:(NSString *)path {
-#ifdef _REWRITE_ME_
-    XdgDesktopFile df;
-    if(!df.load([path UTF8String]) || !df.isValid() || df.type() != XdgDesktopFile::ApplicationType)
+    NSString *contents = [NSString stringWithContentsOfFile:path encoding:NSUTF8StringEncoding error:NULL];
+    if(contents == nil)
         return self;
-    QString qsname = df.name();
-    _name = [NSString stringWithCString:qsname.toLocal8Bit().constData() length:qsname.length()];
 
-    // Find the actual executable and save it as the appURL.
-    // Save the remaining command line as the arguments list.
-    QString exec = df.value("Exec").toString();
-    NSString *execPath = [NSString stringWithCString:exec.toLocal8Bit().constData() length:exec.length()];
-    NSMutableArray *components = [execPath componentsSeparatedByString:@" "];
+    BOOL inDesktopEntry = NO;
+    NSString *execLine = nil;
+    NSString *mimeLine = nil;
 
-    execPath = [components firstObject];
-    [components removeObjectAtIndex:0];
-    _arguments = components;
-
-    NSFileManager *fm = [NSFileManager defaultManager];
-    if([execPath hasPrefix:@"/"] == NO) {
-        // search the PATH to find absolute path of this file
-        NSDictionary *env = [[NSPlatform currentPlatform] environment];
-	NSArray *paths = [[env objectForKey:@"PATH"] componentsSeparatedByString:@":"];
-	for(int i = 0; i < [paths count]; ++i) {
-	    NSString *entry = [paths objectAtIndex:i];
-	    if([fm fileExistsAtPath:[entry stringByAppendingPathComponent:execPath]]) {
-		execPath = [entry stringByAppendingPathComponent:execPath];
-		break;
-	    }
-	}
-    }
-    _URL = [NSURL fileURLWithPath:execPath];
-
-    // Now we have the executable and args. Determine what this app can
-    // accept and store them in _documentTypes. We do this by extracting
-    // the MIME types and converting them to UTIs.
-
-    QStringList mimetypes = df.mimeTypes();
-    NSMutableArray *documentTypes = [NSMutableArray arrayWithCapacity:5];
-
-    for(QStringList::iterator iter = mimetypes.begin(); iter != mimetypes.end(); iter++) {
-	CFStringRef tag = CFStringCreateWithCString(NULL, iter->toUtf8(), kCFStringEncodingUTF8);
-	CFStringRef uti = UTTypeCreatePreferredIdentifierForTag(kUTTagClassMIMEType, tag, NULL);
-
-	if(uti != NULL) {
-	    NSMutableDictionary *aType = [NSMutableDictionary dictionaryWithCapacity:5];
-	    [aType setObject:(__bridge_transfer NSString*)tag forKey:@"CFBundleTypeName"];
-	    [aType setObject:@"Editor" forKey:@"CFBundleTypeRole"]; // FIXME: should it be Viewer?
-	    [aType setObject:@"Alternate" forKey:@"LSHandlerRank"];
-	    NSArray *types = [NSArray arrayWithObjects:(__bridge_transfer NSString*)uti,nil];
-	    [aType setObject:types forKey:@"LSItemContentTypes"];
-	    [documentTypes addObject:aType];
-	}
+    for(NSString *rawLine in [contents componentsSeparatedByCharactersInSet:[NSCharacterSet newlineCharacterSet]]) {
+        NSString *line = [rawLine stringByTrimmingCharactersInSet:[NSCharacterSet whitespaceAndNewlineCharacterSet]];
+        if([line length] == 0 || [line hasPrefix:@"#"])
+            continue;
+        if([line hasPrefix:@"["] && [line hasSuffix:@"]"]) {
+            inDesktopEntry = [line isEqualToString:@"[Desktop Entry]"];
+            continue;
+        }
+        if(!inDesktopEntry)
+            continue;
+        NSRange eq = [line rangeOfString:@"="];
+        if(eq.location == NSNotFound)
+            continue;
+        NSString *key = [[line substringToIndex:eq.location]
+            stringByTrimmingCharactersInSet:[NSCharacterSet whitespaceCharacterSet]];
+        NSString *val = [[line substringFromIndex:eq.location + 1]
+            stringByTrimmingCharactersInSet:[NSCharacterSet whitespaceCharacterSet]];
+        if([key isEqualToString:@"Name"] && _name == nil)
+            _name = [val copy];
+        else if([key isEqualToString:@"Exec"] && execLine == nil)
+            execLine = val;
+        else if([key isEqualToString:@"MimeType"] && mimeLine == nil)
+            mimeLine = val;
     }
 
-    if([documentTypes count])
-    	_documentTypes = documentTypes;
-#endif // _REWRITE_ME_
+    if(execLine != nil && [execLine length] > 0) {
+        NSMutableArray *components = [[execLine componentsSeparatedByCharactersInSet:
+            [NSCharacterSet whitespaceCharacterSet]] mutableCopy];
+        [components removeObject:@""];
+        if([components count] > 0) {
+            NSString *execPath = [components objectAtIndex:0];
+            [components removeObjectAtIndex:0];
+            _arguments = components;
+
+            if(![execPath hasPrefix:@"/"]) {
+                NSFileManager *fm = [NSFileManager defaultManager];
+                NSDictionary *env = [[NSPlatform currentPlatform] environment];
+                NSArray *paths = [[env objectForKey:@"PATH"] componentsSeparatedByString:@":"];
+                for(NSString *entry in paths) {
+                    NSString *cand = [entry stringByAppendingPathComponent:execPath];
+                    if([fm fileExistsAtPath:cand]) {
+                        execPath = cand;
+                        break;
+                    }
+                }
+            }
+            if([execPath hasPrefix:@"/"])
+                _URL = [NSURL fileURLWithPath:execPath];
+        }
+    }
+
+    if(mimeLine != nil && [mimeLine length] > 0) {
+        NSArray *mimes = [mimeLine componentsSeparatedByString:@";"];
+        NSMutableArray *docTypes = [NSMutableArray array];
+        for(NSString *rawMime in mimes) {
+            NSString *mime = [[rawMime stringByTrimmingCharactersInSet:
+                [NSCharacterSet whitespaceAndNewlineCharacterSet]] lowercaseString];
+            if([mime length] == 0)
+                continue;
+            CFStringRef uti = UTTypeCreatePreferredIdentifierForTag(
+                kUTTagClassMIMEType, (__bridge CFStringRef)mime, NULL);
+            if(uti != NULL) {
+                NSMutableDictionary *aType = [NSMutableDictionary dictionaryWithCapacity:5];
+                [aType setObject:mime forKey:@"CFBundleTypeName"];
+                [aType setObject:@"Viewer" forKey:@"CFBundleTypeRole"];
+                [aType setObject:@"Alternate" forKey:@"LSHandlerRank"];
+                [aType setObject:[NSArray arrayWithObject:mime] forKey:@"CFBundleTypeMIMETypes"];
+                [aType setObject:[NSArray arrayWithObject:(__bridge_transfer NSString *)uti]
+                          forKey:@"LSItemContentTypes"];
+                [docTypes addObject:aType];
+            }
+        }
+        if([docTypes count] > 0)
+            _documentTypes = docTypes;
+    }
+
     return self;
 }
 

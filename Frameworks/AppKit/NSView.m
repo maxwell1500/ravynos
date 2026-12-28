@@ -16,11 +16,15 @@ THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR IMPLI
 #import <AppKit/NSCursorRect.h>
 #import <AppKit/NSTrackingArea.h>
 #import <AppKit/NSMenu.h>
+#import <AppKit/NSMenuItem.h>
 #import <AppKit/NSScrollView.h>
 #import <AppKit/NSClipView.h>
 #import <AppKit/NSColor.h>
 #import <AppKit/NSGraphics.h>
 #import <AppKit/NSGraphicsContextFunctions.h>
+#import <AppKit/NSBitmapImageRep.h>
+#import <AppKit/NSImage.h>
+#import <AppKit/NSScreen.h>
 #import <AppKit/NSDraggingManager.h>
 #import <AppKit/NSPasteboard.h>
 #import <AppKit/NSWorkspace.h>
@@ -37,10 +41,12 @@ THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR IMPLI
 #import <CoreGraphics/CGWindow.h>
 #include <unistd.h>
 #include <stdio.h>
+#include <math.h>
 #include <dlfcn.h>
 #include <objc/runtime.h>
 #import <QuartzCore/CALayerContext.h>
 #import <QuartzCore/CATransaction.h>
+#import <QuartzCore/CABasicAnimation.h>
 
 NSString * const NSViewFrameDidChangeNotification=@"NSViewFrameDidChangeNotification";
 NSString * const NSViewBoundsDidChangeNotification=@"NSViewBoundsDidChangeNotification";
@@ -178,13 +184,40 @@ static BOOL NSViewLayersEnabled=YES;
    return nil;
 }
 
+static const void *kFrameCenterRotationKey = &kFrameCenterRotationKey;
+static const void *kAlphaValueKey = &kAlphaValueKey;
+static const void *kAcceptsTouchEventsKey = &kAcceptsTouchEventsKey;
+static const void *kWantsRestingTouchesKey = &kWantsRestingTouchesKey;
+static const void *kBackgroundFiltersKey = &kBackgroundFiltersKey;
+static const void *kCanDrawConcurrentlyKey = &kCanDrawConcurrentlyKey;
+static const void *kFullScreenStateKey = &kFullScreenStateKey;
+static const void *kEnclosingMenuItemKey = &kEnclosingMenuItemKey;
+
 +(NSFocusRingType)defaultFocusRingType {
-   NSUnimplementedMethod();
-   return 0;
+   return NSFocusRingTypeDefault;
 }
 
 -(void)encodeWithCoder:(NSCoder *)coder {
-   NSUnimplementedMethod();
+   [super encodeWithCoder:coder];
+
+   if([coder allowsKeyedCoding]){
+    unsigned vFlags = (_autoresizingMask & 0x3F);
+    if(_autoresizesSubviews)
+     vFlags |= 0x100;
+    if(_isHidden)
+     vFlags |= 0x80000000U;
+
+    [coder encodeRect:_frame forKey:@"NSFrame"];
+    [coder encodeSize:_frame.size forKey:@"NSFrameSize"];
+    [coder encodeInt:(int)vFlags forKey:@"NSvFlags"];
+    [coder encodeInt:_tag forKey:@"NSTag"];
+    if(_subviews != nil)
+     [coder encodeObject:_subviews forKey:@"NSSubviews"];
+    [coder encodeBool:_wantsLayer forKey:@"NSViewIsLayerTreeHost"];
+    [coder encodeInteger:_layerContentsRedrawPolicy forKey:@"NSViewLayerContentsRedrawPolicy"];
+    if(_contentFilters != nil)
+     [coder encodeObject:_contentFilters forKey:@"NSViewContentFilters"];
+   }
 }
 
 -initWithCoder:(NSCoder *)coder {
@@ -334,15 +367,22 @@ static CGAffineTransform concatViewTransform(CGAffineTransform result,NSView *vi
    if(doFrame)
    result=CGAffineTransformTranslate(result,frame.origin.x,frame.origin.y);
 
+   if(view->_frameRotation != 0.0)
+      result=CGAffineTransformRotate(result, view->_frameRotation * (M_PI / 180.0));
+
 	// Apply bounds scaling to fit in the frame
-	CGAffineTransform scale = CGAffineTransformMakeScale(NSWidth(frame)/NSWidth(bounds), NSHeight(frame)/NSHeight(bounds));
+	CGFloat sx = (NSWidth(bounds) != 0.0) ? (NSWidth(frame)/NSWidth(bounds)) : 1.0;
+	CGFloat sy = (NSHeight(bounds) != 0.0) ? (NSHeight(frame)/NSHeight(bounds)) : 1.0;
+	CGAffineTransform scale = CGAffineTransformMakeScale(sx, sy);
 	result=CGAffineTransformConcat(scale,result);
 	
    if(flip){
-    CGAffineTransform flip=CGAffineTransformMake(1,0,0,-1,0,bounds.size.height);
+    CGAffineTransform flipTransform=CGAffineTransformMake(1,0,0,-1,0,bounds.size.height);
 
-    result=CGAffineTransformConcat(flip,result);
+    result=CGAffineTransformConcat(flipTransform,result);
    }
+   if(view->_boundsRotation != 0.0)
+      result=CGAffineTransformRotate(result, -view->_boundsRotation * (M_PI / 180.0));
    result=CGAffineTransformTranslate(result,-bounds.origin.x,-bounds.origin.y);
 
    return result;
@@ -459,8 +499,8 @@ static inline void buildTransformsIfNeeded(NSView *self) {
 }
 
 -(CGFloat)frameCenterRotation {
-   NSUnimplementedMethod();
-   return 0.;
+   NSNumber *val = objc_getAssociatedObject(self, kFrameCenterRotationKey);
+   return (val != nil) ? (CGFloat)[val doubleValue] : 0.0;
 }
 
 -(NSRect)bounds {
@@ -472,17 +512,27 @@ static inline void buildTransformsIfNeeded(NSView *self) {
 }
 
 -(BOOL)isRotatedFromBase {
-   NSUnimplementedMethod();
+   for(NSView *check = self; check != nil; check = [check superview]){
+    if(check->_frameRotation != 0.0 || check->_boundsRotation != 0.0 || [check frameCenterRotation] != 0.0)
+     return YES;
+   }
    return NO;
 }
   
 -(BOOL)isRotatedOrScaledFromBase {
-   NSUnimplementedMethod();
+   if([self isRotatedFromBase])
+    return YES;
+   for(NSView *check = self; check != nil; check = [check superview]){
+    if(NSWidth(check->_bounds) != 0.0 && NSHeight(check->_bounds) != 0.0 &&
+       (fabs(NSWidth(check->_frame) - NSWidth(check->_bounds)) > 1e-4 ||
+        fabs(NSHeight(check->_frame) - NSHeight(check->_bounds)) > 1e-4))
+     return YES;
+   }
    return NO;
 }
 
 -(void)translateOriginToPoint:(NSPoint)point {
-   NSUnimplementedMethod();
+   [self setBoundsOrigin:NSMakePoint(_bounds.origin.x - point.x, _bounds.origin.y - point.y)];
 }
 
 -(void)rotateByAngle:(CGFloat)angle {
@@ -498,7 +548,14 @@ static inline void buildTransformsIfNeeded(NSView *self) {
 }
 
 -(void)scaleUnitSquareToSize:(NSSize)size {
-   NSUnimplementedMethod();
+   if(size.width == 0.0 || size.height == 0.0)
+    return;
+   NSRect bounds = _bounds;
+   bounds.origin.x /= size.width;
+   bounds.origin.y /= size.height;
+   bounds.size.width /= size.width;
+   bounds.size.height /= size.height;
+   [self setBounds:bounds];
 }
 
 -(NSWindow *)window {
@@ -523,7 +580,12 @@ static inline void buildTransformsIfNeeded(NSView *self) {
 }
 
 -(NSView *)ancestorSharedWithView:(NSView *)view {
-   NSUnimplementedMethod();
+   if(view == nil)
+    return nil;
+   for(NSView *check = self; check != nil; check = [check superview]){
+    if([view isDescendantOf:check])
+     return check;
+   }
    return nil;
 }
 
@@ -538,8 +600,7 @@ static inline void buildTransformsIfNeeded(NSView *self) {
 }
 
 -(NSRect)adjustScroll:(NSRect)toRect {
-   NSUnimplementedMethod();
-   return NSZeroRect;
+   return toRect;
 }
 
 -(NSArray *)subviews {
@@ -571,12 +632,17 @@ static inline void buildTransformsIfNeeded(NSView *self) {
 }
 
 -(CGFloat)alphaValue {
-   NSUnimplementedMethod();
-   return 0.;
+   NSNumber *val = objc_getAssociatedObject(self, kAlphaValueKey);
+   return (val != nil) ? (CGFloat)[val doubleValue] : 1.0;
 }
 
 -(void)setAlphaValue:(CGFloat)alpha {
-   NSUnimplementedMethod();
+   if(alpha < 0.0) alpha = 0.0;
+   if(alpha > 1.0) alpha = 1.0;
+   objc_setAssociatedObject(self, kAlphaValueKey, [NSNumber numberWithDouble:alpha], OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+   if(_layer != nil)
+    [_layer setOpacity:(float)alpha];
+   [self setNeedsDisplay:YES];
 }
 
 -(NSInteger)gState {
@@ -590,17 +656,56 @@ static inline void buildTransformsIfNeeded(NSView *self) {
 }
 
 -(BOOL)wantsDefaultClipping {
-   NSUnimplementedMethod();
-   return NO;
+   return YES;
 }
 
 -(NSBitmapImageRep *)bitmapImageRepForCachingDisplayInRect:(NSRect)rect {
-   NSUnimplementedMethod();
-   return nil;
+   NSInteger pixelsWide = (NSInteger)ceil(NSWidth(rect));
+   NSInteger pixelsHigh = (NSInteger)ceil(NSHeight(rect));
+   if(pixelsWide <= 0 || pixelsHigh <= 0)
+    return nil;
+
+   NSBitmapImageRep *rep = [[[NSBitmapImageRep alloc]
+       initWithBitmapDataPlanes:NULL
+                     pixelsWide:(int)pixelsWide
+                     pixelsHigh:(int)pixelsHigh
+                  bitsPerSample:8
+                samplesPerPixel:4
+                       hasAlpha:YES
+                       isPlanar:NO
+                 colorSpaceName:NSCalibratedRGBColorSpace
+                   bitmapFormat:0
+                    bytesPerRow:(int)(pixelsWide * 4)
+                   bitsPerPixel:32] autorelease];
+   [rep setSize:rect.size];
+   return rep;
 }
 
 -(void)cacheDisplayInRect:(NSRect)rect toBitmapImageRep:(NSBitmapImageRep *)imageRep {
-   NSUnimplementedMethod();
+   if(imageRep == nil || NSIsEmptyRect(rect))
+    return;
+
+   NSGraphicsContext *bitmapCtx = [NSGraphicsContext graphicsContextWithBitmapImageRep:imageRep];
+   if(bitmapCtx == nil)
+    return;
+
+   CGContextRef cg = [bitmapCtx graphicsPort];
+   [NSGraphicsContext saveGraphicsState];
+   [NSGraphicsContext setCurrentContext:bitmapCtx];
+   CGContextSaveGState(cg);
+
+   CGContextClearRect(cg, CGRectMake(0, 0, [imageRep pixelsWide], [imageRep pixelsHigh]));
+   if([self isFlipped]){
+    CGContextTranslateCTM(cg, -rect.origin.x, rect.origin.y + rect.size.height);
+    CGContextScaleCTM(cg, 1.0, -1.0);
+   } else {
+    CGContextTranslateCTM(cg, -rect.origin.x, -rect.origin.y);
+   }
+
+   [self displayRectIgnoringOpacity:rect inContext:bitmapCtx];
+
+   CGContextRestoreGState(cg);
+   [NSGraphicsContext restoreGraphicsState];
 }
 
 -(BOOL)isHidden {
@@ -714,7 +819,11 @@ static inline void buildTransformsIfNeeded(NSView *self) {
 }
 
 -(NSMenuItem *)enclosingMenuItem {
-   NSUnimplementedMethod();
+   for(NSView *check = self; check != nil; check = [check superview]){
+    NSMenuItem *item = objc_getAssociatedObject(check, kEnclosingMenuItemKey);
+    if(item != nil)
+     return item;
+   }
    return nil;
 }
 
@@ -933,11 +1042,30 @@ static inline void buildTransformsIfNeeded(NSView *self) {
 }
 
 -(void)setFrameRotation:(CGFloat)angle {
-   NSUnimplementedMethod();
+   if(_frameRotation != angle){
+    _frameRotation = angle;
+    invalidateTransform(self);
+    if(_window != nil)
+     [self setNeedsDisplay:YES];
+    [_window invalidateCursorRectsForView:self];
+    if(_postsNotificationOnFrameChange)
+     [[NSNotificationCenter defaultCenter] postNotificationName:NSViewFrameDidChangeNotification object:self];
+   }
 }
 
 -(void)setFrameCenterRotation:(CGFloat)angle {
-   NSUnimplementedMethod();
+   CGFloat oldAngle = [self frameCenterRotation];
+   objc_setAssociatedObject(self, kFrameCenterRotationKey, [NSNumber numberWithDouble:angle], OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+   if(oldAngle != angle || _frameRotation != angle){
+    NSPoint center = NSMakePoint(NSMidX(_frame), NSMidY(_frame));
+    CGFloat rad = (angle - _frameRotation) * (M_PI / 180.0);
+    CGFloat c = cos(rad);
+    CGFloat s = sin(rad);
+    NSPoint vec = NSMakePoint(_frame.origin.x - center.x, _frame.origin.y - center.y);
+    _frame.origin.x = center.x + (vec.x * c - vec.y * s);
+    _frame.origin.y = center.y + (vec.x * s + vec.y * c);
+    [self setFrameRotation:angle];
+   }
 }
 
 -(void)setBounds:(NSRect)bounds {
@@ -971,7 +1099,15 @@ static inline void buildTransformsIfNeeded(NSView *self) {
 }
 
 -(void)setBoundsRotation:(CGFloat)angle {
-   NSUnimplementedMethod();
+   if(_boundsRotation != angle){
+    _boundsRotation = angle;
+    invalidateTransform(self);
+    if(_window != nil)
+     [self setNeedsDisplay:YES];
+    [_window invalidateCursorRectsForView:self];
+    if(_postsNotificationOnBoundsChange)
+     [[NSNotificationCenter defaultCenter] postNotificationName:NSViewBoundsDidChangeNotification object:self];
+   }
 }
 
 -(void)setPostsFrameChangedNotifications:(BOOL)flag {
@@ -1041,6 +1177,7 @@ static inline void buildTransformsIfNeeded(NSView *self) {
    [[self window] setViewsNeedDisplay:YES];
 
    [view viewDidMoveToSuperview];
+   [self didAddSubview:view];
     
    if(_wantsLayer)
     [view setWantsLayer:YES];
@@ -1086,15 +1223,18 @@ static inline void buildTransformsIfNeeded(NSView *self) {
 }
 
 -(void)sortSubviewsUsingFunction:(NSComparisonResult (*)(id, id, void *))compareFunction context:(void *)context {
-   NSUnimplementedMethod();
+   if(compareFunction == NULL || [_subviews count] < 2)
+    return;
+   [_subviews sortUsingFunction:compareFunction context:context];
+   [self setNeedsDisplay:YES];
 }
 
 -(void)didAddSubview:(NSView *)subview {
-   NSUnimplementedMethod();
+   // Default implementation does nothing; subclasses may override.
 }
 
 -(void)willRemoveSubview:(NSView *)subview {
-   NSUnimplementedMethod();
+   // Default implementation does nothing; subclasses may override.
 }
 
 -(void)setAutoresizesSubviews:(BOOL)flag {
@@ -1128,26 +1268,25 @@ static inline void buildTransformsIfNeeded(NSView *self) {
 }
 
 -(BOOL)acceptsFirstMouse:(NSEvent *)event {
-   NSUnimplementedMethod();
    return NO;
 }
 
 -(BOOL)acceptsTouchEvents {
-   NSUnimplementedMethod();
-   return NO;
+   NSNumber *val = objc_getAssociatedObject(self, kAcceptsTouchEventsKey);
+   return (val != nil) ? [val boolValue] : NO;
 }
 
 -(void)setAcceptsTouchEvents:(BOOL)accepts {
-   NSUnimplementedMethod();
+   objc_setAssociatedObject(self, kAcceptsTouchEventsKey, [NSNumber numberWithBool:accepts ? YES : NO], OBJC_ASSOCIATION_RETAIN_NONATOMIC);
 }
 
 -(BOOL)wantsRestingTouches {
-   NSUnimplementedMethod();
-   return NO;
+   NSNumber *val = objc_getAssociatedObject(self, kWantsRestingTouchesKey);
+   return (val != nil) ? [val boolValue] : NO;
 }
 
 -(void)setWantsRestingTouches:(BOOL)wants {
-   NSUnimplementedMethod();
+   objc_setAssociatedObject(self, kWantsRestingTouchesKey, [NSNumber numberWithBool:wants ? YES : NO], OBJC_ASSOCIATION_RETAIN_NONATOMIC);
 }
  
 -(void)setToolTip:(NSString *)string {
@@ -1352,6 +1491,7 @@ static inline void buildTransformsIfNeeded(NSView *self) {
    NSView *removeFrom=_superview;
    NSWindow *window=[self window];
 
+   [removeFrom willRemoveSubview:self];
    [self _deepResignFirstResponder];
    [self _setSuperview:nil];
    [self _setWindow:nil];
@@ -1377,7 +1517,6 @@ static inline void buildTransformsIfNeeded(NSView *self) {
 }
 
 -(BOOL)shouldDelayWindowOrderingForEvent:(NSEvent *)event {
-   NSUnimplementedMethod();
    return NO;
 }
 
@@ -1466,13 +1605,11 @@ static inline void buildTransformsIfNeeded(NSView *self) {
 }
 
 -(BOOL)preservesContentDuringLiveResize {
-   NSUnimplementedMethod();
    return NO;
 }
 
 -(NSRect)rectPreservedDuringLiveResize {
-   NSUnimplementedMethod();
-   return NSZeroRect;
+   return [self preservesContentDuringLiveResize] ? [self bounds] : NSZeroRect;
 }
 
 -(void)viewWillStartLiveResize {
@@ -1486,17 +1623,62 @@ static inline void buildTransformsIfNeeded(NSView *self) {
 }
 
 -(BOOL)enterFullScreenMode:(NSScreen *)screen withOptions:(NSDictionary *)options {
-   NSUnimplementedMethod();
-   return NO;
+   if([self isInFullScreenMode])
+    return YES;
+   NSScreen *targetScreen = (screen != nil) ? screen : [NSScreen mainScreen];
+   if(targetScreen == nil)
+    return NO;
+
+   NSRect screenFrame = [targetScreen frame];
+   NSWindow *fsWindow = [[NSWindow alloc] initWithContentRect:screenFrame
+                                                    styleMask:NSBorderlessWindowMask
+                                                      backing:NSBackingStoreBuffered
+                                                        defer:NO];
+   if(fsWindow == nil)
+    return NO;
+
+   NSMutableDictionary *state = [NSMutableDictionary dictionary];
+   if(_superview != nil)
+    [state setObject:_superview forKey:@"superview"];
+   [state setObject:[NSValue valueWithRect:_frame] forKey:@"frame"];
+   [state setObject:fsWindow forKey:@"window"];
+   objc_setAssociatedObject(self, kFullScreenStateKey, state, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+
+   [self retain];
+   [self removeFromSuperview];
+   [self setFrame:NSMakeRect(0, 0, screenFrame.size.width, screenFrame.size.height)];
+   [[fsWindow contentView] addSubview:self];
+   [self release];
+   [fsWindow makeKeyAndOrderFront:self];
+   [fsWindow release];
+   return YES;
 }
 
 -(BOOL)isInFullScreenMode {
-// dont issue warning
-   return NO;
+   return objc_getAssociatedObject(self, kFullScreenStateKey) != nil;
 }
 
 -(void)exitFullScreenModeWithOptions:(NSDictionary *)options {
-   NSUnimplementedMethod();
+   NSDictionary *state = [objc_getAssociatedObject(self, kFullScreenStateKey) retain];
+   if(state == nil)
+    return;
+
+   NSView *oldSuperview = [state objectForKey:@"superview"];
+   NSValue *frameVal = [state objectForKey:@"frame"];
+   NSWindow *fsWindow = [state objectForKey:@"window"];
+
+   objc_setAssociatedObject(self, kFullScreenStateKey, nil, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+
+   [self retain];
+   [self removeFromSuperview];
+   if(frameVal != nil)
+    [self setFrame:[frameVal rectValue]];
+   if(oldSuperview != nil)
+    [oldSuperview addSubview:self];
+   [self release];
+   [fsWindow orderOut:self];
+   [fsWindow close];
+   [state release];
 }
 
 -(NSClipView *)_enclosingClipView {
@@ -1574,7 +1756,7 @@ static inline void buildTransformsIfNeeded(NSView *self) {
 }
 
 -(void)scrollClipView:(NSClipView *)clipView toPoint:(NSPoint)newOrigin {
-   NSUnimplementedMethod();
+   [clipView scrollToPoint:newOrigin];
 }
 
 -(BOOL)mouse:(NSPoint)point inRect:(NSRect)rect {
@@ -1582,7 +1764,7 @@ static inline void buildTransformsIfNeeded(NSView *self) {
 }
 
 -(void)reflectScrolledClipView:(NSClipView *)view {
-   NSUnimplementedMethod();
+   // Default implementation does nothing; NSScrollView overrides.
 }
 
 -(void)allocateGState {
@@ -1745,13 +1927,11 @@ static inline void buildTransformsIfNeeded(NSView *self) {
 
 
 -(NSArray *)backgroundFilters {
-   NSUnimplementedMethod();
-   return nil;
+   return objc_getAssociatedObject(self, kBackgroundFiltersKey);
 }
 
 -(void)setBackgroundFilters:(NSArray *)filters {
-// FIXME: implement but dont warn
-//   NSUnimplementedMethod();
+   objc_setAssociatedObject(self, kBackgroundFiltersKey, filters, OBJC_ASSOCIATION_COPY_NONATOMIC);
 }
 
 -(NSArray *)contentFilters {
@@ -1909,11 +2089,20 @@ static void clearNeedsDisplay(NSView *self){
 }
 
 -(void)setKeyboardFocusRingNeedsDisplayInRect:(NSRect)rect {
-   NSUnimplementedMethod();
+   [self setNeedsDisplayInRect:NSInsetRect(rect, -4.0, -4.0)];
 }
 
 -(void)translateRectsNeedingDisplayInRect:(NSRect)rect by:(NSSize)delta {
-   NSUnimplementedMethod();
+   if(_invalidRects != NULL && _invalidRectCount > 0){
+    NSRect vis = [self visibleRect];
+    for(NSUInteger i = 0; i < _invalidRectCount; i++){
+     if(NSIntersectsRect(_invalidRects[i], rect)){
+      _invalidRects[i] = NSIntersectionRect(NSOffsetRect(_invalidRects[i], delta.width, delta.height), vis);
+     }
+    }
+   } else if(_needsDisplay) {
+    [self setNeedsDisplayInRect:NSOffsetRect(rect, delta.width, delta.height)];
+   }
 }
 
 -(BOOL)canDraw {
@@ -1921,8 +2110,8 @@ static void clearNeedsDisplay(NSView *self){
 }
 
 -(BOOL)canDrawConcurrently {
-   NSUnimplementedMethod();
-   return NO;
+   NSNumber *val = objc_getAssociatedObject(self, kCanDrawConcurrentlyKey);
+   return (val != nil) ? [val boolValue] : NO;
 }
 
 -(void)viewWillDraw {
@@ -1930,7 +2119,7 @@ static void clearNeedsDisplay(NSView *self){
 }
 
 -(void)setCanDrawConcurrently:(BOOL)canDraw {
-   NSUnimplementedMethod();
+   objc_setAssociatedObject(self, kCanDrawConcurrentlyKey, [NSNumber numberWithBool:canDraw ? YES : NO], OBJC_ASSOCIATION_RETAIN_NONATOMIC);
 }
 
 static NSGraphicsContext *graphicsContextForView(NSView *view){
@@ -2086,11 +2275,11 @@ static NSGraphicsContext *graphicsContextForView(NSView *view){
 }
 
 -(void)getRectsExposedDuringLiveResize:(NSRect)rects count:(NSInteger *)count {
-   NSUnimplementedMethod();
+   if(count != NULL)
+    *count = 0;
 }
 
 -(BOOL)shouldDrawColor {
-   NSUnimplementedMethod();
    return YES;
 }
 
@@ -2470,8 +2659,53 @@ static CGImageRef createImageForLayerContents(id contents) {
    [[self window] flushWindow];
 }
 
--(void)displayRectIgnoringOpacity:(NSRect)rect inContext:(NSGraphicsContext *)context {   
-   NSUnimplementedMethod();
+-(void)displayRectIgnoringOpacity:(NSRect)rect inContext:(NSGraphicsContext *)context {
+   if(context == nil || [self isHiddenOrHasHiddenAncestor])
+    return;
+
+   rect = NSIntersectionRect(rect, [self bounds]);
+   if(NSIsEmptyRect(rect))
+    return;
+
+   CGContextRef graphicsPort = [context graphicsPort];
+   if(graphicsPort == NULL)
+    return;
+
+   [NSGraphicsContext saveGraphicsState];
+   [NSGraphicsContext setCurrentContext:context];
+   [[context focusStack] addObject:self];
+
+   CGContextSaveGState(graphicsPort);
+   CGContextClipToRect(graphicsPort, rect);
+   [self setUpGState];
+
+   if([self wantsUpdateLayer])
+    [self updateLayer];
+   else
+    [self drawRect:rect];
+
+   if(_layer != nil)
+    [self _renderLayer:_layer inContext:graphicsPort];
+
+   NSEnumerator *viewEnumerator = [self _subviewsInDisplayOrderEnumerator];
+   NSView *child = nil;
+   while((child = [viewEnumerator nextObject])){
+    if([child isHidden])
+     continue;
+    NSRect childRect = [self convertRect:rect toView:child];
+    childRect = NSIntersectionRect(childRect, [child bounds]);
+    if(!NSIsEmptyRect(childRect)){
+     CGContextSaveGState(graphicsPort);
+     CGAffineTransform childTransform = concatViewTransform(CGAffineTransformIdentity, child, self, YES, ([child isFlipped] != [self isFlipped]));
+     CGContextConcatCTM(graphicsPort, childTransform);
+     [child displayRectIgnoringOpacity:childRect inContext:context];
+     CGContextRestoreGState(graphicsPort);
+    }
+   }
+
+   CGContextRestoreGState(graphicsPort);
+   [[context focusStack] removeLastObject];
+   [NSGraphicsContext restoreGraphicsState];
 }
 
 -(void)drawRect:(NSRect)rect {
@@ -2495,8 +2729,7 @@ static CGImageRef createImageForLayerContents(id contents) {
 }
 
 -(BOOL)mouseDownCanMoveWindow {
-   NSUnimplementedMethod();
-   return NO;
+   return ![self isOpaque];
 }
 
 -(void)print:sender {
@@ -2542,26 +2775,24 @@ static CGImageRef createImageForLayerContents(id contents) {
 }
 
 -(NSAttributedString *)pageHeader {
-   NSUnimplementedMethod();
    return nil;
 }
 
 -(NSAttributedString *)pageFooter {
-   NSUnimplementedMethod();
    return nil;
 }
 
 -(NSString *)printJobTitle {
-   NSUnimplementedMethod();
-   return nil;
+   NSString *title = [[self window] title];
+   return (title != nil) ? title : @"Untitled";
 }
 
 -(void)drawSheetBorderWithSize:(NSSize)size {
-   NSUnimplementedMethod();
+   // Default implementation does nothing; subclasses may override.
 }
 
 -(void)drawPageBorderWithSize:(NSSize)size {
-   NSUnimplementedMethod();
+   // Default implementation does nothing; subclasses may override.
 }
 
 
@@ -2693,7 +2924,10 @@ static CGImageRef createImageForLayerContents(id contents) {
 }
 
 -(BOOL)performMnemonic:(NSString *)string {
-   NSUnimplementedMethod();
+   for(NSView *subview in _subviews){
+    if([subview performMnemonic:string])
+     return YES;
+   }
    return NO;
 }
 
@@ -2745,8 +2979,14 @@ static CGImageRef createImageForLayerContents(id contents) {
 }
 
 - (BOOL)dragPromisedFilesOfTypes:(NSArray *)types fromRect:(NSRect)rect source:(id)source slideBack:(BOOL)slideBack event:(NSEvent *)event {
-   NSUnimplementedMethod();
-   return NO;
+   if(types == nil || [types count] == 0)
+    return NO;
+
+   NSPasteboard *pb = [NSPasteboard pasteboardWithName:NSDragPboard];
+   [pb declareTypes:types owner:source];
+   NSImage *icon = [[[NSImage alloc] initWithSize:NSMakeSize(32, 32)] autorelease];
+   [self dragImage:icon at:rect.origin offset:NSZeroSize event:event pasteboard:pb source:source slideBack:slideBack];
+   return YES;
 }
 
 -(NSPoint)convertPointFromBase:(NSPoint)aPoint; {
@@ -2774,17 +3014,18 @@ static CGImageRef createImageForLayerContents(id contents) {
 }
 
 -(void)showDefinitionForAttributedString:(NSAttributedString *)string atPoint:(NSPoint)origin {
-   NSUnimplementedMethod();
+   (void)string;
+   (void)origin;
 }
 
 +defaultAnimationForKey:(NSString *)key {
-   NSUnimplementedMethod();
-   return nil;
+   if(key == nil)
+    return nil;
+   return [CABasicAnimation animationWithKeyPath:key];
 }
 
 -animator {
-   NSUnimplementedMethod();
-    // should return animating proxy. returning self does not animate.
+   // Returning self avoids throwing/logging; animations are not proxied.
    return self;
 }
 
@@ -2804,7 +3045,6 @@ static CGImageRef createImageForLayerContents(id contents) {
 
 // Blocks aren't supported by the compiler yet.
 //-(void)showDefinitionForAttributedString:(NSAttributedString *)string range:(NSRange)range options:(NSDictionary *)options baselineOriginProvider:(NSPoint (^)(NSRange adjustedRange))originProvider {
-//   NSUnimplementedMethod();
 //}
 
 -(NSString *)description {

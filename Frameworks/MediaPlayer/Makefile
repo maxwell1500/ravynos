@@ -8,8 +8,8 @@ FMWK_VERSION = A
 SRCS = MediaPlayer.c \
 	MediaPlayerClasses.m
 
-CFLAGS = -fobjc-arc -I${ROOT_SOURCE_DIR}/Frameworks/Foundation/Headers -I${.CURDIR} -I${RAVYN_SDKROOT}/usr/include -I${ROOT_SOURCE_DIR}/Frameworks
-LDFLAGS = -F${RAVYN_SDKROOT}/System/Library/Frameworks -framework Foundation -lSystem
+CFLAGS = -fobjc-arc -I${ROOT_SOURCE_DIR}/Frameworks/Foundation/Headers -I${.CURDIR} -I${RAVYN_SDKROOT}/System/Library/Frameworks/CoreFoundation.framework/Headers -I${RAVYN_SDKROOT}/usr/include -I${ROOT_SOURCE_DIR}/Frameworks
+LDFLAGS = -F${RAVYN_SDKROOT}/System/Library/Frameworks -framework Foundation -Wl,-framework,CoreFoundation -lSystem
 
 # The in-repo SDK is an install product, not a source tree. Copy the bundle
 # into every SDK that is configured; the empty-string guard keeps a manual

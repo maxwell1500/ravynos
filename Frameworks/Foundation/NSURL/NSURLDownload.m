@@ -7,13 +7,18 @@ The above copyright notice and this permission notice shall be included in all c
 THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY, FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM, OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE SOFTWARE. */
 #import <Foundation/NSURLDownload.h>
 #import <Foundation/NSURLRequest.h>
+#import <Foundation/NSMutableURLRequest.h>
 #import <Foundation/NSURLConnection.h>
+#import <Foundation/NSURL.h>
 #import <Foundation/NSRaise.h>
 #import <Foundation/NSRunLoop.h>
 #import <Foundation/NSFileManager.h>
 #import <Foundation/NSPathUtilities.h>
 #import <Foundation/NSOutputStream.h>
 #import <Foundation/NSData.h>
+#import <Foundation/NSDictionary.h>
+#import <Foundation/NSNumber.h>
+#import <Foundation/NSPropertyList.h>
 
 @implementation NSURLDownload
 
@@ -29,8 +34,57 @@ THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR IMPLI
 }
 
 -initWithResumeData:(NSData *)data delegate:delegate path:(NSString *)path {
-   NSUnimplementedMethod();
-   return NO;
+   if(data==nil){
+    [self release];
+    return nil;
+   }
+
+   id plist=[NSPropertyListSerialization propertyListFromData:data
+                                               mutabilityOption:NSPropertyListImmutable
+                                                         format:NULL
+                                               errorDescription:NULL];
+   if(![plist isKindOfClass:[NSDictionary class]]){
+    [self release];
+    return nil;
+   }
+
+   NSString *urlString=[plist objectForKey:@"NSURLDownloadRequestURL"];
+   NSURL *url=(urlString!=nil)?[NSURL URLWithString:urlString]:nil;
+   if(url==nil){
+    [self release];
+    return nil;
+   }
+
+   NSString *destPath=(path!=nil)?path:[plist objectForKey:@"NSURLDownloadDestinationPath"];
+   unsigned long long offset=[[plist objectForKey:@"NSURLDownloadBytesReceived"] unsignedLongLongValue];
+
+   NSMutableURLRequest *req=[NSMutableURLRequest requestWithURL:url];
+   if(offset>0 && destPath!=nil && [[NSFileManager defaultManager] fileExistsAtPath:destPath]){
+    NSDictionary *attrs=[[NSFileManager defaultManager] attributesOfItemAtPath:destPath error:NULL];
+    unsigned long long existingSize=[[attrs objectForKey:NSFileSize] unsignedLongLongValue];
+    if(existingSize>0){
+     offset=existingSize;
+     [req setValue:[NSString stringWithFormat:@"bytes=%llu-",offset] forHTTPHeaderField:@"Range"];
+     _fileStream=[[NSOutputStream alloc] initToFileAtPath:destPath append:YES];
+     [_fileStream open];
+    }
+   }
+
+   _request=[req copy];
+   _delegate=delegate;
+   _path=[destPath copy];
+   _allowOverwrite=YES;
+   _connection=[[NSURLConnection alloc] initWithRequest:_request delegate:self startImmediately:YES];
+   return self;
+}
+
+-(void)dealloc {
+   [_request release];
+   [_path release];
+   [_connection release];
+   [_fileStream close];
+   [_fileStream release];
+   [super dealloc];
 }
 
 -(NSURLRequest *)request {
@@ -38,8 +92,25 @@ THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR IMPLI
 }
 
 -(NSData *)resumeData {
-   NSUnimplementedMethod();
-   return NO;
+   NSURL *url=[_request URL];
+   if(url==nil)
+    return nil;
+
+   NSMutableDictionary *info=[NSMutableDictionary dictionary];
+   [info setObject:[url absoluteString] forKey:@"NSURLDownloadRequestURL"];
+   if(_path!=nil){
+    [info setObject:_path forKey:@"NSURLDownloadDestinationPath"];
+    if([[NSFileManager defaultManager] fileExistsAtPath:_path]){
+     NSDictionary *attrs=[[NSFileManager defaultManager] attributesOfItemAtPath:_path error:NULL];
+     NSNumber *fileSize=[attrs objectForKey:NSFileSize];
+     if(fileSize!=nil)
+      [info setObject:fileSize forKey:@"NSURLDownloadBytesReceived"];
+    }
+   }
+
+   return [NSPropertyListSerialization dataFromPropertyList:info
+                                                     format:NSPropertyListXMLFormat_v1_0
+                                           errorDescription:NULL];
 }
 
 -(BOOL)deletesFileUponFailure {
@@ -51,15 +122,22 @@ THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR IMPLI
 }
 
 -(void)setDestination:(NSString *)path allowOverwrite:(BOOL)allowOverwrite {
+   [path retain];
+   [_path release];
    _path=[path copy];
+   [path release];
    _allowOverwrite=allowOverwrite;
 }
 
 -(void)cancel {
    [_connection cancel];
+   [_fileStream close];
 }
 
 -(void)connection:(NSURLConnection *)connection didFailWithError:(NSError *)error {
+   [_fileStream close];
+   if(_deletesOnFailure && _path!=nil)
+    [[NSFileManager defaultManager] removeItemAtPath:_path error:NULL];
    if([_delegate respondsToSelector:@selector(download:didFailWithError:)])
     [_delegate download:self didFailWithError:error];
 }

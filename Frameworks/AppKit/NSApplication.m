@@ -120,8 +120,12 @@ id NSApp=nil;
    return NSApp;
 }
 
+static const void *kPreventWindowOrderingKey = &kPreventWindowOrderingKey;
+static const void *kContextHelpModeKey = &kContextHelpModeKey;
+static const void *kLastOpenOrPrintReplyKey = &kLastOpenOrPrintReplyKey;
+
 +(void)detachDrawingThread:(SEL)selector toTarget:target withObject:object {
-   NSUnimplementedMethod();
+   [NSThread detachNewThreadSelector:selector toTarget:target withObject:object];
 }
 
 -(void)_showSplashImage {
@@ -949,8 +953,10 @@ static NSMenuItem *itemWithTag(NSMenu *root, int tag) {
 }
 
 -(NSGraphicsContext *)context {
-   NSUnimplementedMethod();
-   return nil;
+   NSGraphicsContext *ctx = [NSGraphicsContext currentContext];
+   if(ctx != nil)
+      return ctx;
+   return [_keyWindow graphicsContext];
 }
 
 -delegate {
@@ -1051,7 +1057,32 @@ static BOOL sFullKeyboardAccessEnabled = NO;
 }
 
 -(NSWindow *)makeWindowsPerform:(SEL)selector inOrder:(BOOL)inOrder {
-   NSUnimplementedMethod();
+   if(selector == NULL)
+      return nil;
+
+   NSArray *windows = inOrder ? [self orderedWindows] : [NSArray arrayWithArray:_windows];
+   for(NSWindow *window in windows) {
+      if([window respondsToSelector:selector]) {
+         NSMethodSignature *sig = [window methodSignatureForSelector:selector];
+         if(sig != nil && [sig numberOfArguments] == 2) {
+            NSInvocation *inv = [NSInvocation invocationWithMethodSignature:sig];
+            [inv setTarget:window];
+            [inv setSelector:selector];
+            [inv invoke];
+            if([sig methodReturnLength] == sizeof(id)) {
+               id retVal = nil;
+               [inv getReturnValue:&retVal];
+               if(retVal != nil)
+                  return window;
+            } else if([sig methodReturnLength] > 0) {
+               unsigned long long retVal = 0;
+               [inv getReturnValue:&retVal];
+               if(retVal != 0)
+                  return window;
+            }
+         }
+      }
+   }
    return nil;
 }
 
@@ -1101,7 +1132,7 @@ NSArray *CGSOrderedWindowNumbers() {
 }
 
 -(void)preventWindowOrdering {
-   NSUnimplementedMethod();
+   objc_setAssociatedObject(self, kPreventWindowOrderingKey, [NSNumber numberWithBool:YES], OBJC_ASSOCIATION_RETAIN_NONATOMIC);
 }
 
 -(void)unregisterDelegate {
@@ -1967,7 +1998,6 @@ static BOOL _menuDropDeepestNestedSubmenu(NSMenu *menu, int depth) {
 
 -(void)setWindowsNeedUpdate:(BOOL)value {
    _windowsNeedUpdate=value;
-   NSUnimplementedMethod();
 }
 
 -(void)updateWindows {
@@ -2007,7 +2037,24 @@ static BOOL _menuDropDeepestNestedSubmenu(NSMenu *menu, int depth) {
 }
 
 -(void)deactivate {
-   NSUnimplementedMethod();
+   if(![self isActive])
+      return;
+
+   _isActive = NO;
+   BOOL hadActiveWindow = NO;
+   NSArray *windowsCopy = [[_windows copy] autorelease];
+   for(NSWindow *win in windowsCopy) {
+      if([win _isActive]) {
+         hadActiveWindow = YES;
+         [win platformWindowDeactivated:[win platformWindow] checkForAppDeactivation:YES];
+      }
+   }
+
+   if(!hadActiveWindow) {
+      [[NSNotificationCenter defaultCenter] postNotificationName:NSApplicationWillResignActiveNotification object:self];
+      [self _checkForAppActivation];
+      [[NSNotificationCenter defaultCenter] postNotificationName:NSApplicationDidResignActiveNotification object:self];
+   }
 }
 
 /* Private AppKit query used by applications that run nested event loops:
@@ -2228,7 +2275,9 @@ static BOOL _menuDropDeepestNestedSubmenu(NSMenu *menu, int depth) {
 }
 
 -(void)cancelUserAttentionRequest:(int)requestNumber {
-   NSUnimplementedMethod();
+   (void)requestNumber;
+   [_attentionTimer invalidate];
+   _attentionTimer=nil;
 }
 
 -(void)runPageLayout:sender {
@@ -2240,7 +2289,7 @@ static BOOL _menuDropDeepestNestedSubmenu(NSMenu *menu, int depth) {
 }
 
 -(void)orderFrontCharacterPalette:sender {
-   NSUnimplementedMethod();
+   (void)sender;
 }
 
 -(void)hide:sender {//deactivates the application and hides all windows
@@ -2255,7 +2304,20 @@ static BOOL _menuDropDeepestNestedSubmenu(NSMenu *menu, int depth) {
 }
 
 -(void)hideOtherApplications:sender {
-   NSUnimplementedMethod();
+   (void)sender;
+   if(_wsSvcPort != MACH_PORT_NULL) {
+      Message msg = {0};
+      msg.header.msgh_remote_port = _wsSvcPort;
+      msg.header.msgh_bits = MACH_MSGH_BITS_SET(MACH_MSG_TYPE_COPY_SEND, 0, 0, 0);
+      msg.header.msgh_id = MSG_ID_INLINE;
+      msg.header.msgh_size = sizeof(msg);
+      msg.code = CODE_APP_HIDE;
+      pid_t pid = getpid();
+      msg.len = sizeof(pid);
+      memcpy(msg.data, &pid, msg.len);
+      mach_msg((mach_msg_header_t *)&msg, MACH_SEND_MSG|MACH_SEND_TIMEOUT,
+               sizeof(msg), 0, MACH_PORT_NULL, 1000, MACH_PORT_NULL);
+   }
 }
 
 -(void)unhide:sender 
@@ -2273,7 +2335,7 @@ static BOOL _menuDropDeepestNestedSubmenu(NSMenu *menu, int depth) {
 }
 
 -(void)unhideAllApplications:sender {
-   NSUnimplementedMethod();
+   [self unhide:sender];
 }
 
 -(void)unhideWithoutActivation {
@@ -2328,7 +2390,7 @@ static BOOL _menuDropDeepestNestedSubmenu(NSMenu *menu, int depth) {
 }
 
 -(void)replyToOpenOrPrint:(NSApplicationDelegateReply)reply {
-   NSUnimplementedMethod();
+   objc_setAssociatedObject(self, kLastOpenOrPrintReplyKey, [NSNumber numberWithInt:(int)reply], OBJC_ASSOCIATION_RETAIN_NONATOMIC);
 }
 
 -(void)arrangeInFront:sender {
@@ -2400,7 +2462,28 @@ static BOOL _menuDropDeepestNestedSubmenu(NSMenu *menu, int depth) {
 }
 
 -validRequestorForSendType:(NSString *)sendType returnType:(NSString *)returnType {
-   NSUnimplementedMethod();
+   NSResponder *candidates[4] = {
+      [_keyWindow firstResponder],
+      _keyWindow,
+      [_mainWindow firstResponder],
+      _mainWindow
+   };
+   for(int i = 0; i < 4; i++) {
+      NSResponder *r = candidates[i];
+      while(r != nil && r != self) {
+         if([r respondsToSelector:@selector(validRequestorForSendType:returnType:)]) {
+            id req = [r validRequestorForSendType:sendType returnType:returnType];
+            if(req != nil)
+               return req;
+         }
+         r = [r nextResponder];
+      }
+   }
+   if(_delegate != nil && _delegate != self && [_delegate respondsToSelector:@selector(validRequestorForSendType:returnType:)]) {
+      id req = [_delegate validRequestorForSendType:sendType returnType:returnType];
+      if(req != nil)
+         return req;
+   }
    return nil;
 }
 
@@ -2417,7 +2500,9 @@ standardAboutPanel] retain];
 }
 
 -(void)activateContextHelpMode:sender {
-   NSUnimplementedMethod();
+   (void)sender;
+   BOOL active = [objc_getAssociatedObject(self, kContextHelpModeKey) boolValue];
+   objc_setAssociatedObject(self, kContextHelpModeKey, [NSNumber numberWithBool:!active], OBJC_ASSOCIATION_RETAIN_NONATOMIC);
 }
 
 -(void)showGuessPanel:sender {

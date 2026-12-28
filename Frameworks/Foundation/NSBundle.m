@@ -26,7 +26,17 @@ THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR IMPLI
 #import <Foundation/NSRaiseException.h>
 
 #import <objc/objc.h>
+#import <CoreFoundation/CFBundle.h>
+#import <CoreFoundation/CFString.h>
+#import <CoreFoundation/CFArray.h>
+#import <Foundation/NSNumber.h>
+#import <Foundation/NSValue.h>
+#import <Foundation/NSSet.h>
 #include <stdio.h>
+#include <fcntl.h>
+#include <mach-o/loader.h>
+#include <mach-o/fat.h>
+#include <libkern/OSByteOrder.h>
 
 typedef void *NSModuleHandle;
 #if !defined(OBJC_EXPORT) && defined(OBJC_PUBLIC)
@@ -495,9 +505,108 @@ static NSMapTable *pathToObject=NULL;
 }
 
 
+static char kNSBundleModuleHandleKey;
+
+static CFStringRef copyCFStringForNSString(NSString *str) {
+   if (str == nil)
+    return NULL;
+   NSUInteger len = [str length];
+   unichar stackBuf[256];
+   unichar *buf = (len <= 256) ? stackBuf : NSZoneMalloc(NULL, len * sizeof(unichar));
+   if (len > 0)
+    [str getCharacters:buf range:NSMakeRange(0, len)];
+   CFStringRef res = CFStringCreateWithCharacters(kCFAllocatorDefault, buf, (CFIndex)len);
+   if (buf != stackBuf)
+    NSZoneFree(NULL, buf);
+   return res;
+}
+
+static NSString *nsStringForCFString(CFStringRef cfStr) {
+   if (cfStr == NULL)
+    return nil;
+   CFIndex len = CFStringGetLength(cfStr);
+   if (len == 0)
+    return @"";
+   unichar stackBuf[256];
+   unichar *buf = (len <= 256) ? stackBuf : NSZoneMalloc(NULL, (NSUInteger)len * sizeof(unichar));
+   CFStringGetCharacters(cfStr, CFRangeMake(0, len), buf);
+   NSString *res = [NSString stringWithCharacters:buf length:(NSUInteger)len];
+   if (buf != stackBuf)
+    NSZoneFree(NULL, buf);
+   return res;
+}
+
+static CFArrayRef copyCFStringArrayFromNSArray(NSArray *arr) {
+   if (arr == nil)
+    return NULL;
+   CFMutableArrayRef cfArr = CFArrayCreateMutable(kCFAllocatorDefault, (CFIndex)[arr count], &kCFTypeArrayCallBacks);
+   if (cfArr == NULL)
+    return NULL;
+   NSEnumerator *e = [arr objectEnumerator];
+   id item;
+   while ((item = [e nextObject]) != nil) {
+    if ([item isKindOfClass:[NSString class]]) {
+     CFStringRef s = copyCFStringForNSString((NSString *)item);
+     if (s != NULL) {
+      CFArrayAppendValue(cfArr, s);
+      CFRelease(s);
+     }
+    }
+   }
+   return cfArr;
+}
+
+static NSArray *nsStringArrayFromCFArray(CFArrayRef cfArr) {
+   if (cfArr == NULL)
+    return [NSArray array];
+   CFIndex count = CFArrayGetCount(cfArr);
+   NSMutableArray *result = [NSMutableArray arrayWithCapacity:(NSUInteger)count];
+   for (CFIndex i = 0; i < count; i++) {
+    CFTypeRef val = CFArrayGetValueAtIndex(cfArr, i);
+    if (val != NULL && CFGetTypeID(val) == CFStringGetTypeID()) {
+     NSString *s = nsStringForCFString((CFStringRef)val);
+     if (s != nil)
+      [result addObject:s];
+    }
+   }
+   return result;
+}
+
 +(NSBundle *)bundleWithIdentifier:(NSString *)identifier {
-   NSUnimplementedMethod();
-   return 0;
+   if (identifier == nil || [identifier length] == 0)
+    return nil;
+
+   if (mainBundle != nil && [[mainBundle bundleIdentifier] isEqualToString:identifier])
+    return mainBundle;
+
+   NSEnumerator *e = [_allBundles objectEnumerator];
+   NSBundle *b;
+   while ((b = [e nextObject]) != nil) {
+    if ([[b bundleIdentifier] isEqualToString:identifier])
+     return b;
+   }
+
+   e = [[self allFrameworks] objectEnumerator];
+   while ((b = [e nextObject]) != nil) {
+    if ([[b bundleIdentifier] isEqualToString:identifier])
+     return b;
+   }
+
+   unsigned count = 0;
+   const char **images = objc_copyImageNames(&count);
+   if (images != NULL) {
+    for (unsigned i = 0; i < count; i++) {
+     NSString *modPath = [NSString stringWithUTF8String:images[i]];
+     NSBundle *cand = [NSBundle bundleWithModulePath:modPath];
+     if ([[cand bundleIdentifier] isEqualToString:identifier]) {
+      free(images);
+      return cand;
+     }
+    }
+    free(images);
+   }
+
+   return nil;
 }
 
 
@@ -562,12 +671,23 @@ static NSMapTable *pathToObject=NULL;
 	return [[NSBundle bundleWithPath: path] pathsForResourcesOfType:type inDirectory: nil];
 }
 +(NSArray *)preferredLocalizationsFromArray:(NSArray *)localizations {
-   NSUnimplementedMethod();
-   return 0;
+   return [self preferredLocalizationsFromArray:localizations forPreferences:[NSLocale preferredLanguages]];
 }
 +(NSArray *)preferredLocalizationsFromArray:(NSArray *)localizations forPreferences:(NSArray *)preferences {
-   NSUnimplementedMethod();
-   return 0;
+   if (localizations == nil || [localizations count] == 0)
+    return [NSArray array];
+
+   CFArrayRef cfLocs = copyCFStringArrayFromNSArray(localizations);
+   CFArrayRef cfPrefs = copyCFStringArrayFromNSArray(preferences);
+   CFArrayRef cfRes = CFBundleCopyLocalizationsForPreferences(cfLocs, cfPrefs);
+   NSArray *result = nsStringArrayFromCFArray(cfRes);
+   if (cfRes != NULL) CFRelease(cfRes);
+   if (cfPrefs != NULL) CFRelease(cfPrefs);
+   if (cfLocs != NULL) CFRelease(cfLocs);
+
+   if ([result count] == 0)
+    return [NSArray arrayWithObject:[localizations objectAtIndex:0]];
+   return result;
 }
 
 -(NSString *)bundlePath {
@@ -622,33 +742,123 @@ static NSMapTable *pathToObject=NULL;
 }
 
 -(NSString *)developmentLocalization {
-   NSUnimplementedMethod();
-   return 0;
+   return [[self infoDictionary] objectForKey:@"CFBundleDevelopmentRegion"];
 }
 -(NSArray *)executableArchitectures {
-   NSUnimplementedMethod();
-   return 0;
+   NSString *execPath = [self executablePath];
+   if (execPath == nil)
+    return nil;
+
+   int fd = open([execPath fileSystemRepresentation], O_RDONLY);
+   if (fd < 0)
+    return nil;
+
+   uint32_t magic = 0;
+   ssize_t n = read(fd, &magic, sizeof(magic));
+   if (n != sizeof(magic)) {
+    close(fd);
+    return nil;
+   }
+
+   NSMutableArray *archs = [NSMutableArray array];
+   if (magic == MH_MAGIC_64) {
+    struct mach_header_64 hdr;
+    lseek(fd, 0, SEEK_SET);
+    if (read(fd, &hdr, sizeof(hdr)) == sizeof(hdr))
+     [archs addObject:[NSNumber numberWithInt:hdr.cputype]];
+   } else if (magic == MH_MAGIC) {
+    struct mach_header hdr;
+    lseek(fd, 0, SEEK_SET);
+    if (read(fd, &hdr, sizeof(hdr)) == sizeof(hdr))
+     [archs addObject:[NSNumber numberWithInt:hdr.cputype]];
+   } else if (magic == FAT_MAGIC || magic == FAT_CIGAM) {
+    struct fat_header fhdr;
+    lseek(fd, 0, SEEK_SET);
+    if (read(fd, &fhdr, sizeof(fhdr)) == sizeof(fhdr)) {
+     uint32_t count = (magic == FAT_CIGAM) ? OSSwapBigToHostInt32(fhdr.nfat_arch) : fhdr.nfat_arch;
+     if (count > 64) count = 64;
+     for (uint32_t i = 0; i < count; i++) {
+      struct fat_arch arch;
+      if (read(fd, &arch, sizeof(arch)) != sizeof(arch))
+       break;
+      cpu_type_t cputype = (magic == FAT_CIGAM) ? (cpu_type_t)OSSwapBigToHostInt32((uint32_t)arch.cputype) : arch.cputype;
+      [archs addObject:[NSNumber numberWithInt:cputype]];
+     }
+    }
+   } else if (magic == FAT_MAGIC_64 || magic == FAT_CIGAM_64) {
+    struct fat_header fhdr;
+    lseek(fd, 0, SEEK_SET);
+    if (read(fd, &fhdr, sizeof(fhdr)) == sizeof(fhdr)) {
+     uint32_t count = (magic == FAT_CIGAM_64) ? OSSwapBigToHostInt32(fhdr.nfat_arch) : fhdr.nfat_arch;
+     if (count > 64) count = 64;
+     for (uint32_t i = 0; i < count; i++) {
+      struct fat_arch_64 arch;
+      if (read(fd, &arch, sizeof(arch)) != sizeof(arch))
+       break;
+      cpu_type_t cputype = (magic == FAT_CIGAM_64) ? (cpu_type_t)OSSwapBigToHostInt32((uint32_t)arch.cputype) : arch.cputype;
+      [archs addObject:[NSNumber numberWithInt:cputype]];
+     }
+    }
+   }
+   close(fd);
+   return ([archs count] > 0) ? archs : nil;
 }
 
 -(NSArray *)localizations {
-   NSUnimplementedMethod();
-   return 0;
+   NSMutableArray *result = [NSMutableArray array];
+   NSMutableSet *seen = [NSMutableSet set];
+
+   NSArray *plistLocs = [[self infoDictionary] objectForKey:@"CFBundleLocalizations"];
+   if ([plistLocs isKindOfClass:[NSArray class]]) {
+    NSEnumerator *e = [plistLocs objectEnumerator];
+    NSString *loc;
+    while ((loc = [e nextObject]) != nil) {
+     if ([loc isKindOfClass:[NSString class]] && ![seen containsObject:loc]) {
+      [seen addObject:loc];
+      [result addObject:loc];
+     }
+    }
+   }
+
+   NSArray *contents = [[NSFileManager defaultManager] contentsOfDirectoryAtPath:_resourcePath error:NULL];
+   NSEnumerator *e = [contents objectEnumerator];
+   NSString *entry;
+   while ((entry = [e nextObject]) != nil) {
+    if ([[entry pathExtension] isEqualToString:@"lproj"]) {
+     NSString *loc = [entry stringByDeletingPathExtension];
+     if (![loc isEqualToString:@"Base"] && ![seen containsObject:loc]) {
+      [seen addObject:loc];
+      [result addObject:loc];
+     }
+    }
+   }
+
+   NSString *devLoc = [self developmentLocalization];
+   if (devLoc != nil && ![seen containsObject:devLoc]) {
+    [seen addObject:devLoc];
+    [result addObject:devLoc];
+   }
+
+   return result;
 }
 -(NSArray *)preferredLocalizations {
-   NSUnimplementedMethod();
-   return 0;
+   return [NSBundle preferredLocalizationsFromArray:[self localizations]];
+}
+-(NSString *)_bundleSubdirectoryNamed:(NSString *)subName {
+   NSString *contentsDir = [_path stringByAppendingPathComponent:@"Contents"];
+   BOOL isDir = NO;
+   if ([[NSFileManager defaultManager] fileExistsAtPath:contentsDir isDirectory:&isDir] && isDir)
+    return [contentsDir stringByAppendingPathComponent:subName];
+   return [_path stringByAppendingPathComponent:subName];
 }
 -(NSString *)privateFrameworksPath {
-   NSUnimplementedMethod();
-   return 0;
+   return [self _bundleSubdirectoryNamed:@"Frameworks"];
 }
 -(NSString *)sharedFrameworksPath {
-   NSUnimplementedMethod();
-   return 0;
+   return [self _bundleSubdirectoryNamed:@"SharedFrameworks"];
 }
 -(NSString *)sharedSupportPath {
-   NSUnimplementedMethod();
-   return 0;
+   return [self _bundleSubdirectoryNamed:@"SharedSupport"];
 }
 
 -(NSString *)pathForAuxiliaryExecutable:(NSString *)executable {
@@ -687,8 +897,29 @@ static NSMapTable *pathToObject=NULL;
    return _isLoaded;
 }
 -(BOOL)preflightAndReturnError:(NSError **)error {
-   NSUnimplementedMethod();
-   return 0;
+   if (_isLoaded)
+    return YES;
+   NSString *execPath = [self executablePath];
+   if (execPath == nil || ![[NSFileManager defaultManager] isReadableFileAtPath:execPath]) {
+    if (error != NULL) {
+     *error = [NSError errorWithDomain:NSCocoaErrorDomain
+                                  code:260 /* NSFileReadNoSuchFileError */
+                              userInfo:[NSDictionary dictionaryWithObject:@"Bundle executable not found or unreadable"
+                                                                   forKey:NSLocalizedDescriptionKey]];
+    }
+    return NO;
+   }
+   NSArray *archs = [self executableArchitectures];
+   if (archs == nil || [archs count] == 0) {
+    if (error != NULL) {
+     *error = [NSError errorWithDomain:NSCocoaErrorDomain
+                                  code:3584 /* NSExecutableNotLoadableError */
+                              userInfo:[NSDictionary dictionaryWithObject:@"Bundle executable is not a valid loadable binary"
+                                                                   forKey:NSLocalizedDescriptionKey]];
+    }
+    return NO;
+   }
+   return YES;
 }
 
 /*
@@ -764,18 +995,41 @@ static NSMapTable *pathToObject=NULL;
 -(BOOL)loadAndReturnError:(NSError **)error {
 	if(!_isLoaded){
 		NSString *load=[self executablePath];
-        
-        if(NSLoadModule([load fileSystemRepresentation], error) == NULL){
+        NSModuleHandle handle = NSLoadModule([load fileSystemRepresentation], error);
+        if(handle == NULL){
             return NO;
         }
+        objc_setAssociatedObject(self, &kNSBundleModuleHandleKey, [NSValue valueWithPointer:handle], OBJC_ASSOCIATION_RETAIN);
     }
 	_isLoaded=YES;
     return YES;
 }
 
 -(BOOL)unload {
-   NSUnimplementedMethod();
-   return 0;
+   if (!_isLoaded)
+    return NO;
+
+   NSValue *val = objc_getAssociatedObject(self, &kNSBundleModuleHandleKey);
+   NSModuleHandle handle = (val != nil) ? [val pointerValue] : NULL;
+   if (handle != NULL) {
+    if (!NSUnloadModule(handle))
+     return NO;
+    objc_setAssociatedObject(self, &kNSBundleModuleHandleKey, nil, OBJC_ASSOCIATION_RETAIN);
+   } else {
+#ifndef WIN32
+    NSString *execPath = [self executablePath];
+    if (execPath != nil) {
+     void *h = dlopen([execPath fileSystemRepresentation], RTLD_NOLOAD);
+     if (h != NULL) {
+      dlclose(h);
+      if (dlclose(h) != 0)
+       return NO;
+     }
+    }
+#endif
+   }
+   _isLoaded = NO;
+   return YES;
 }
 
 -(NSArray *)lookInDirectories {
@@ -804,13 +1058,13 @@ static NSMapTable *pathToObject=NULL;
 -(NSURL *)URLForResource:(NSString *)name withExtension:(NSString *)ext subdirectory:(NSString *)subpath
 {
     NSString *path = [self pathForResource: name ofType: ext inDirectory: subpath];
-    return [NSURL fileURLWithPath: path];
+    return path ? [NSURL fileURLWithPath: path] : nil;
 }
 
 -(NSURL *)URLForResource:(NSString *)name withExtension:(NSString *)ext subdirectory:(NSString *)subpath localization:(NSString *)localizationName
 {
     NSString *path = [self pathForResource: name ofType: ext inDirectory: subpath forLocalization: localizationName];
-    return [NSURL fileURLWithPath: path];
+    return path ? [NSURL fileURLWithPath: path] : nil;
 }
 
 -(NSString *)pathForResourceFile:(NSString *)file inDirectory:(NSString *)directory {
@@ -863,8 +1117,31 @@ static NSMapTable *pathToObject=NULL;
 }
 
 -(NSString *)pathForResource:(NSString *)name ofType:(NSString *)type inDirectory:(NSString *)path forLocalization:(NSString *)localization {
-   NSUnimplementedMethod();
-   return 0;
+   if ([type length] && [[name pathExtension] isEqualToString:type])
+    name = [name stringByDeletingPathExtension];
+
+   NSString *file = (type && [type length] != 0) ? [name stringByAppendingPathExtension:type] : name;
+   if (file == nil)
+    return nil;
+
+   if (localization != nil && [localization length] > 0) {
+    NSString *lproj = [localization hasSuffix:@".lproj"] ? localization : [localization stringByAppendingPathExtension:@"lproj"];
+    NSString *locDir = [_resourcePath stringByAppendingPathComponent:lproj];
+    if (path != nil)
+     locDir = [locDir stringByAppendingPathComponent:path];
+    NSString *candidate = [locDir stringByAppendingPathComponent:file];
+    if (access([candidate UTF8String], F_OK) == 0)
+     return candidate;
+   }
+
+   NSString *baseDir = [_resourcePath stringByAppendingPathComponent:@"Base.lproj"];
+   if (path != nil)
+    baseDir = [baseDir stringByAppendingPathComponent:path];
+   NSString *baseCand = [baseDir stringByAppendingPathComponent:file];
+   if (access([baseCand UTF8String], F_OK) == 0)
+    return baseCand;
+
+   return [self pathForResource:name ofType:type inDirectory:path];
 }
 
 -(NSString *)pathForResource:(NSString *)name ofType:(NSString *)type {
@@ -894,8 +1171,38 @@ static NSMapTable *pathToObject=NULL;
 }
 
 -(NSArray *)pathsForResourcesOfType:(NSString *)type inDirectory:(NSString *)path forLocalization:(NSString *)localization {
-   NSUnimplementedMethod();
-   return 0;
+   NSMutableArray *result = [NSMutableArray array];
+   NSFileManager *fm = [NSFileManager defaultManager];
+
+   NSMutableArray *searchDirs = [NSMutableArray array];
+   if (localization != nil && [localization length] > 0) {
+    NSString *lproj = [localization hasSuffix:@".lproj"] ? localization : [localization stringByAppendingPathExtension:@"lproj"];
+    NSString *locDir = [_resourcePath stringByAppendingPathComponent:lproj];
+    if (path != nil)
+     locDir = [locDir stringByAppendingPathComponent:path];
+    [searchDirs addObject:locDir];
+   }
+   NSString *baseDir = [_resourcePath stringByAppendingPathComponent:@"Base.lproj"];
+   if (path != nil)
+    baseDir = [baseDir stringByAppendingPathComponent:path];
+   [searchDirs addObject:baseDir];
+
+   NSString *rootDir = (path != nil) ? [_resourcePath stringByAppendingPathComponent:path] : _resourcePath;
+   [searchDirs addObject:rootDir];
+
+   NSEnumerator *dirEnum = [searchDirs objectEnumerator];
+   NSString *dir;
+   while ((dir = [dirEnum nextObject]) != nil) {
+    NSArray *allFiles = [fm directoryContentsAtPath:dir];
+    NSEnumerator *fileEnum = [allFiles objectEnumerator];
+    NSString *check;
+    while ((check = [fileEnum nextObject]) != nil) {
+     if ([type length] == 0 || [[check pathExtension] isEqualToString:type])
+      [result addObject:[dir stringByAppendingPathComponent:check]];
+    }
+   }
+
+   return result;
 }
 
 -(NSString *)localizedStringForKey:(NSString *)key value:(NSString *)value table:(NSString *)table {

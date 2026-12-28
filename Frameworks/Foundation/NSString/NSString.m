@@ -49,6 +49,8 @@ THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR IMPLI
 #import <Foundation/NSRaiseException.h>
 #import <Foundation/NSCFTypeID.h>
 #import <Foundation/NSBundle.h>
+#import <CoreFoundation/CFString.h>
+#import <CoreFoundation/CFLocale.h>
 
 #import "NSString_cString.h"
 #import "NSString_nextstep.h"
@@ -550,9 +552,90 @@ static NSComparisonResult compareWithOptions(NSString *self,NSString *other,NSSt
    return (i<otherLength)?NSOrderedAscending:NSOrderedDescending;
 }
 
+static CFStringRef copyCFStringFromNSString(NSString *str) {
+   if (str == nil)
+    return NULL;
+   NSUInteger len = [str length];
+   unichar stackBuf[256];
+   unichar *buf = (len <= 256) ? stackBuf : NSZoneMalloc(NULL, len * sizeof(unichar));
+   if (len > 0)
+    [str getCharacters:buf range:NSMakeRange(0, len)];
+   CFStringRef result = CFStringCreateWithCharacters(kCFAllocatorDefault, buf, (CFIndex)len);
+   if (buf != stackBuf)
+    NSZoneFree(NULL, buf);
+   return result;
+}
+
+static CFMutableStringRef copyCFMutableStringFromNSString(NSString *str) {
+   if (str == nil)
+    return NULL;
+   NSUInteger len = [str length];
+   CFMutableStringRef m = CFStringCreateMutable(kCFAllocatorDefault, (CFIndex)len);
+   if (m != NULL && len > 0) {
+    unichar stackBuf[256];
+    unichar *buf = (len <= 256) ? stackBuf : NSZoneMalloc(NULL, len * sizeof(unichar));
+    [str getCharacters:buf range:NSMakeRange(0, len)];
+    CFStringAppendCharacters(m, buf, (CFIndex)len);
+    if (buf != stackBuf)
+     NSZoneFree(NULL, buf);
+   }
+   return m;
+}
+
+static NSString *nsStringFromCFString(CFStringRef cfStr) {
+   if (cfStr == NULL)
+    return nil;
+   CFIndex len = CFStringGetLength(cfStr);
+   if (len == 0)
+    return @"";
+   unichar stackBuf[256];
+   unichar *buf = (len <= 256) ? stackBuf : NSZoneMalloc(NULL, (NSUInteger)len * sizeof(unichar));
+   CFStringGetCharacters(cfStr, CFRangeMake(0, len), buf);
+   NSString *result = [NSString stringWithCharacters:buf length:(NSUInteger)len];
+   if (buf != stackBuf)
+    NSZoneFree(NULL, buf);
+   return result;
+}
+
+static CFLocaleRef copyCFLocaleFromNSLocale(NSLocale *locale) {
+   if (locale == nil)
+    return NULL;
+   NSString *ident = [locale localeIdentifier];
+   if ([ident length] == 0)
+    return NULL;
+   CFStringRef cfIdent = copyCFStringFromNSString(ident);
+   CFLocaleRef cfLoc = CFLocaleCreate(kCFAllocatorDefault, cfIdent);
+   if (cfIdent != NULL)
+    CFRelease(cfIdent);
+   return cfLoc;
+}
+
 -(NSComparisonResult)compare:(NSString *)other options:(NSStringCompareOptions)options range:(NSRange)range locale:(NSLocale *)locale {
-   NSUnimplementedMethod();
-   return 0;
+   if (NSMaxRange(range) > [self length]) {
+    [NSException raise:NSRangeException format:@"-[%@ %s] range %lu,%lu beyond length %lu",
+     object_getClass(self), sel_getName(_cmd),
+     (unsigned long)range.location, (unsigned long)range.length, (unsigned long)[self length]];
+   }
+   if (other == nil)
+    return (range.length == 0) ? NSOrderedSame : NSOrderedDescending;
+
+   if (locale == nil)
+    return compareWithOptions(self, other, options, range);
+
+   CFStringRef cfSelf = copyCFStringFromNSString(self);
+   CFStringRef cfOther = copyCFStringFromNSString(other);
+   CFLocaleRef cfLoc = copyCFLocaleFromNSLocale(locale);
+   CFStringCompareFlags cfOpts = (CFStringCompareFlags)(options & ~((NSStringCompareOptions)NSLiteralSearch));
+   if (cfLoc != NULL)
+    cfOpts |= kCFCompareLocalized;
+
+   CFComparisonResult res = CFStringCompareWithOptionsAndLocale(
+       cfSelf, cfOther, CFRangeMake((CFIndex)range.location, (CFIndex)range.length), cfOpts, cfLoc);
+
+   if (cfLoc != NULL) CFRelease(cfLoc);
+   if (cfOther != NULL) CFRelease(cfOther);
+   if (cfSelf != NULL) CFRelease(cfSelf);
+   return (NSComparisonResult)res;
 }
 
 -(NSComparisonResult)compare:(NSString *)other options:(NSStringCompareOptions)options range:(NSRange)range {
@@ -573,12 +656,10 @@ static NSComparisonResult compareWithOptions(NSString *self,NSString *other,NSSt
 }
 
 -(NSComparisonResult)localizedCompare:(NSString *)other {
-   NSUnimplementedMethod();
-   return 0;
+   return [self compare:other options:0 range:NSMakeRange(0, [self length]) locale:[NSLocale currentLocale]];
 }
 -(NSComparisonResult)localizedCaseInsensitiveCompare:(NSString *)other {
-   NSUnimplementedMethod();
-   return 0;
+   return [self compare:other options:NSCaseInsensitiveSearch range:NSMakeRange(0, [self length]) locale:[NSLocale currentLocale]];
 }
 
 -(NSUInteger)hash {
@@ -762,8 +843,35 @@ static inline void reverseString(unichar *buf, NSUInteger len) {
 }
 
 -(NSRange)rangeOfString:(NSString *)string options:(NSStringCompareOptions)options range:(NSRange)range locale:(NSLocale *)locale {
-   NSUnimplementedMethod();
-   return NSMakeRange(0,0);
+   if (NSMaxRange(range) > [self length]) {
+    [NSException raise:NSRangeException format:@"-[%@ %s] range %lu,%lu beyond length %lu",
+     object_getClass(self), sel_getName(_cmd),
+     (unsigned long)range.location, (unsigned long)range.length, (unsigned long)[self length]];
+   }
+   if (string == nil || [string length] == 0)
+    return NSMakeRange(NSNotFound, 0);
+
+   if (locale == nil)
+    return [self rangeOfString:string options:options range:range];
+
+   CFStringRef cfSelf = copyCFStringFromNSString(self);
+   CFStringRef cfFind = copyCFStringFromNSString(string);
+   CFLocaleRef cfLoc = copyCFLocaleFromNSLocale(locale);
+   CFStringCompareFlags cfOpts = (CFStringCompareFlags)(options & ~((NSStringCompareOptions)NSLiteralSearch));
+   if (cfLoc != NULL)
+    cfOpts |= kCFCompareLocalized;
+
+   CFRange cfResult = CFRangeMake(0, 0);
+   Boolean found = CFStringFindWithOptionsAndLocale(
+       cfSelf, cfFind, CFRangeMake((CFIndex)range.location, (CFIndex)range.length), cfOpts, cfLoc, &cfResult);
+
+   if (cfLoc != NULL) CFRelease(cfLoc);
+   if (cfFind != NULL) CFRelease(cfFind);
+   if (cfSelf != NULL) CFRelease(cfSelf);
+
+   if (!found)
+    return NSMakeRange(NSNotFound, 0);
+   return NSMakeRange((NSUInteger)cfResult.location, (NSUInteger)cfResult.length);
 }
 
 -(NSRange)rangeOfString:(NSString *)pattern options:(NSStringCompareOptions)options range:(NSRange)range {
@@ -837,41 +945,61 @@ static inline void reverseString(unichar *buf, NSUInteger len) {
     
     NSUInteger i;
     
-    //unused
-    //const BOOL isLiteral = (options & NSLiteralSearch) ? YES : NO;
     const BOOL isBackwards = (options & NSBackwardsSearch) ? YES : NO;
-    options &= ~((unsigned)NSLiteralSearch);
-    options &= ~((unsigned)NSBackwardsSearch);
-    
-    if(options != 0)
-        NSUnimplementedMethod();
-    
+    const BOOL isAnchored = (options & NSAnchoredSearch) ? YES : NO;
+    const BOOL isCaseInsensitive = (options & NSCaseInsensitiveSearch) ? YES : NO;
+
     [self getCharacters:buffer range:range];
-    
-    // Cocoa documentation suggests that the returned range's length is always expected to be 1?
-    // The backwards search uses this assumption.
-    
+
     if (isBackwards) {
-        for(i = range.length; i > 0; i--) {
-            if([set characterIsMember:buffer[i-1]]) {
+        NSUInteger startIdx = range.length;
+        NSUInteger stopIdx = isAnchored ? (range.length - 1) : 0;
+        for(i = startIdx; i > stopIdx; i--) {
+            unichar ch = buffer[i-1];
+            BOOL match = [set characterIsMember:ch];
+            if (!match && isCaseInsensitive) {
+                unichar up = ch, lo = ch;
+                NSUnicodeToUppercase(&up, 1);
+                NSUnicodeToLowercase(&lo, 1);
+                match = [set characterIsMember:up] || [set characterIsMember:lo];
+            }
+            if(match) {
                 NSZoneFree(NULL, buffer);
                 return NSMakeRange(range.location + (i-1), 1);
             }
         }
     }
     else {
-        for(i=0;i<range.length;i++){
-            if([set characterIsMember:buffer[i]]){
+        NSUInteger limit = isAnchored ? 1 : range.length;
+        for(i=0;i<limit;i++){
+            unichar ch = buffer[i];
+            BOOL match = [set characterIsMember:ch];
+            if (!match && isCaseInsensitive) {
+                unichar up = ch, lo = ch;
+                NSUnicodeToUppercase(&up, 1);
+                NSUnicodeToLowercase(&lo, 1);
+                match = [set characterIsMember:up] || [set characterIsMember:lo];
+            }
+            if(match){
                 result.location=i;
-                
-                for(;i<range.length;i++)
-                    if(![set characterIsMember:buffer[i]])
+
+                for(;i<range.length;i++){
+                    unichar c2 = buffer[i];
+                    BOOL m2 = [set characterIsMember:c2];
+                    if (!m2 && isCaseInsensitive) {
+                        unichar up = c2, lo = c2;
+                        NSUnicodeToUppercase(&up, 1);
+                        NSUnicodeToLowercase(&lo, 1);
+                        m2 = [set characterIsMember:up] || [set characterIsMember:lo];
+                    }
+                    if(!m2)
                         break;
-                
+                }
+
                 result.length=i-result.location;
                 result.location+=range.location;
                 NSZoneFree(NULL, buffer);
-                
+
                 return result;
             }
         }
@@ -1415,13 +1543,71 @@ static inline void reverseString(unichar *buf, NSUInteger len) {
 }
 
 -(NSString *)commonPrefixWithString:(NSString *)other options:(NSStringCompareOptions)options {
-   NSUnimplementedMethod();
-   return 0;
+   if (other == nil)
+    return @"";
+   NSUInteger selfLen = [self length];
+   NSUInteger otherLen = [other length];
+   if (selfLen == 0 || otherLen == 0)
+    return @"";
+
+   if ((options & ~(NSCaseInsensitiveSearch | NSLiteralSearch)) == 0) {
+    NSUInteger minLen = (selfLen < otherLen) ? selfLen : otherLen;
+    unichar *b1 = NSZoneMalloc(NULL, minLen * sizeof(unichar));
+    unichar *b2 = NSZoneMalloc(NULL, minLen * sizeof(unichar));
+    [self getCharacters:b1 range:NSMakeRange(0, minLen)];
+    [other getCharacters:b2 range:NSMakeRange(0, minLen)];
+    if (options & NSCaseInsensitiveSearch) {
+     NSUnicodeToUppercase(b1, minLen);
+     NSUnicodeToUppercase(b2, minLen);
+    }
+    NSUInteger i = 0;
+    while (i < minLen && b1[i] == b2[i])
+     i++;
+    NSZoneFree(NULL, b1);
+    NSZoneFree(NULL, b2);
+    return [self substringToIndex:i];
+   }
+
+   NSUInteger idx1 = 0, idx2 = 0;
+   while (idx1 < selfLen && idx2 < otherLen) {
+    NSRange r1 = [self rangeOfComposedCharacterSequenceAtIndex:idx1];
+    NSRange r2 = [other rangeOfComposedCharacterSequenceAtIndex:idx2];
+    NSString *s1 = [self substringWithRange:r1];
+    NSString *s2 = [other substringWithRange:r2];
+    if ([s1 compare:s2 options:options] != NSOrderedSame)
+     break;
+    idx1 = NSMaxRange(r1);
+    idx2 = NSMaxRange(r2);
+   }
+   return [self substringToIndex:idx1];
 }
 
 -(NSString *)stringByPaddingToLength:(NSUInteger)length withString:(NSString *)padding startingAtIndex:(NSUInteger)index {
-   NSUnimplementedMethod();
-   return 0;
+   NSUInteger selfLen = [self length];
+   if (length <= selfLen)
+    return [self substringToIndex:length];
+
+   NSUInteger padLen = [padding length];
+   if (padLen == 0 || index >= padLen) {
+    [NSException raise:NSRangeException format:@"-[%@ %s] invalid padding string or starting index %lu",
+     object_getClass(self), sel_getName(_cmd), (unsigned long)index];
+   }
+
+   unichar *buf = NSZoneMalloc(NULL, length * sizeof(unichar));
+   unichar *padBuf = NSZoneMalloc(NULL, padLen * sizeof(unichar));
+   if (selfLen > 0)
+    [self getCharacters:buf range:NSMakeRange(0, selfLen)];
+   [padding getCharacters:padBuf range:NSMakeRange(0, padLen)];
+
+   NSUInteger padIdx = index;
+   for (NSUInteger i = selfLen; i < length; i++) {
+    buf[i] = padBuf[padIdx];
+    padIdx++;
+    if (padIdx >= padLen)
+     padIdx = 0;
+   }
+   NSZoneFree(NULL, padBuf);
+   return [[[NSString alloc] initWithCharactersNoCopy:buf length:length freeWhenDone:YES] autorelease];
 }
 
 -(NSString *)stringByReplacingCharactersInRange:(NSRange)range withString:(NSString *)substitute {
@@ -1450,38 +1636,79 @@ static inline void reverseString(unichar *buf, NSUInteger len) {
 }
 
 -(NSString *)stringByFoldingWithOptions:(NSStringCompareOptions)options locale:(NSLocale *)locale {
-   NSUnimplementedMethod();
-   return 0;
+   CFMutableStringRef cfMut = copyCFMutableStringFromNSString(self);
+   if (cfMut == NULL)
+    return nil;
+   CFLocaleRef cfLoc = copyCFLocaleFromNSLocale(locale);
+   CFStringFold(cfMut, (CFStringCompareFlags)options, cfLoc);
+   NSString *result = nsStringFromCFString(cfMut);
+   if (cfLoc != NULL) CFRelease(cfLoc);
+   CFRelease(cfMut);
+   return result;
 }
 
 -(NSRange)rangeOfComposedCharacterSequenceAtIndex:(NSUInteger)index {
-   NSUnimplementedMethod();
-   return NSMakeRange(0,0);
+   NSUInteger len = [self length];
+   if (index >= len) {
+    [NSException raise:NSRangeException format:@"-[%@ %s] index %lu beyond length %lu",
+     object_getClass(self), sel_getName(_cmd), (unsigned long)index, (unsigned long)len];
+   }
+   CFStringRef cfSelf = copyCFStringFromNSString(self);
+   CFRange r = CFStringGetRangeOfComposedCharactersAtIndex(cfSelf, (CFIndex)index);
+   CFRelease(cfSelf);
+   return NSMakeRange((NSUInteger)r.location, (NSUInteger)r.length);
 }
 
 -(NSRange)rangeOfComposedCharacterSequencesForRange:(NSRange)range {
-   NSUnimplementedMethod();
-   return NSMakeRange(0,0);
+   NSUInteger len = [self length];
+   if (NSMaxRange(range) > len) {
+    [NSException raise:NSRangeException format:@"-[%@ %s] range %lu,%lu beyond length %lu",
+     object_getClass(self), sel_getName(_cmd),
+     (unsigned long)range.location, (unsigned long)range.length, (unsigned long)len];
+   }
+   if (range.location == len)
+    return NSMakeRange(range.location, 0);
+
+   CFStringRef cfSelf = copyCFStringFromNSString(self);
+   CFRange first = CFStringGetRangeOfComposedCharactersAtIndex(cfSelf, (CFIndex)range.location);
+   if (range.length == 0) {
+    CFRelease(cfSelf);
+    if ((NSUInteger)first.location < range.location)
+     return NSMakeRange((NSUInteger)first.location, (NSUInteger)first.length);
+    return NSMakeRange(range.location, 0);
+   }
+   CFRange last = CFStringGetRangeOfComposedCharactersAtIndex(cfSelf, (CFIndex)(NSMaxRange(range) - 1));
+   CFRelease(cfSelf);
+
+   NSRange r1 = NSMakeRange((NSUInteger)first.location, (NSUInteger)first.length);
+   NSRange r2 = NSMakeRange((NSUInteger)last.location, (NSUInteger)last.length);
+   return NSUnionRange(r1, r2);
+}
+
+-(NSString *)_stringWithCFNormalizationForm:(CFStringNormalizationForm)form {
+   CFMutableStringRef cfMut = copyCFMutableStringFromNSString(self);
+   if (cfMut == NULL)
+    return nil;
+   CFStringNormalize(cfMut, form);
+   NSString *result = nsStringFromCFString(cfMut);
+   CFRelease(cfMut);
+   return result;
 }
 
 -(NSString *)precomposedStringWithCanonicalMapping {
-   NSUnimplementedMethod();
-   return 0;
+   return [self _stringWithCFNormalizationForm:kCFStringNormalizationFormC];
 }
 
 -(NSString *)decomposedStringWithCanonicalMapping {
-   NSUnimplementedMethod();
-   return 0;
+   return [self _stringWithCFNormalizationForm:kCFStringNormalizationFormD];
 }
 
 -(NSString *)precomposedStringWithCompatibilityMapping {
-   NSUnimplementedMethod();
-   return 0;
+   return [self _stringWithCFNormalizationForm:kCFStringNormalizationFormKC];
 }
 
 -(NSString *)decomposedStringWithCompatibilityMapping {
-   NSUnimplementedMethod();
-   return 0;
+   return [self _stringWithCFNormalizationForm:kCFStringNormalizationFormKD];
 }
 
 -(NSString *)description {
@@ -1516,13 +1743,19 @@ static inline void reverseString(unichar *buf, NSUInteger len) {
 }
 
 -(NSStringEncoding)fastestEncoding {
-   NSUnimplementedMethod();
-   return 0;
+   return NSUnicodeStringEncoding;
 }
 
 -(NSStringEncoding)smallestEncoding {
-   NSUnimplementedMethod();
-   return 0;
+   CFStringRef cfSelf = copyCFStringFromNSString(self);
+   if (cfSelf == NULL)
+    return NSUTF8StringEncoding;
+   CFStringEncoding cfEnc = CFStringGetSmallestEncoding(cfSelf);
+   CFRelease(cfSelf);
+   unsigned long nsEnc = CFStringConvertEncodingToNSStringEncoding(cfEnc);
+   if (nsEnc == kCFStringEncodingInvalidId)
+    return NSUTF8StringEncoding;
+   return (NSStringEncoding)nsEnc;
 }
 
 -(BOOL)canBeConvertedToEncoding:(NSStringEncoding)encoding {
@@ -1534,8 +1767,13 @@ static inline void reverseString(unichar *buf, NSUInteger len) {
 }
 
 -(NSUInteger)maximumLengthOfBytesUsingEncoding:(NSStringEncoding)encoding {
-   NSUnimplementedMethod();
-   return 0;
+   CFStringEncoding cfEnc = CFStringConvertNSStringEncodingToEncoding((unsigned long)encoding);
+   if (cfEnc != kCFStringEncodingInvalidId) {
+    CFIndex maxBytes = CFStringGetMaximumSizeForEncoding((CFIndex)[self length], cfEnc);
+    if (maxBytes != kCFNotFound)
+     return (NSUInteger)maxBytes;
+   }
+   return [self length] * 4;
 }
 
 // FIX, not complete

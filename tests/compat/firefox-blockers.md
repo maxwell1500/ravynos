@@ -1351,3 +1351,21 @@ Boot evidence from `ffrun14` measured the browser window painting to the screen:
 - Mach inline messages use a fixed buffer `unsigned char data[128*1024]` (131,072 bytes). An XML-formatted keyed archive of a full browser menu with hundreds of items exceeded 128 KiB and was sliced at byte 131,072.
 - A truncated XML payload causes `NSPropertyListReader_xml1` to reject the incomplete document; `NSPropertyListReader` falls back to `NSPropertyListReader_vintage`, which reports `Parse error at position 40, line 2. EOF expected. Next token is <.` and leaves `menuForApp: not a dictionary`.
 - Stripping item images in `-[NSApplication _menuEnumerateAndChange:]` brings typical menu updates down to ~29 KiB, safely under the 128 KiB message threshold.
+
+### 2026-12-12 to 2026-12-14 — Compatibility Batches & Interactive Freeze Handoff
+
+#### 1. Committed Batch 1 (`20bdf27baa`)
+Completed and verified (`verify_wm.py` 30/30 with 0 corpses; `verify_compat.py` 27/27 fixtures + `web_check: PASS`, `compat_check: PASS`):
+- **WindowServer & CGWindowList**: `kWSWindowListQuery` / `kWSRunningAppsQuery` / `kWSWindowListCreateImage` RPCs in `WindowServer.m`; `CGWindowList*` APIs in `CGConstants.m`; `launchedApplications` / `activeApplication` in `NSWorkspace.m`.
+- **CoreFoundation**: `CFURL` resource property keys/getters/setters (`utimensat`, `setattrlist`, `lchflags`, `statfs`), `CFAttributedString*`, ICU `CFStringTokenizer*` in `CompatSymbols.c`. Kept dyld's flat class fallback in `Libraries/dyld/src/ImageLoaderMachOCompressed.cpp` rather than re-exporting `Foundation` from `CoreFoundation` (avoids circular dependency).
+- **AppKit**: `NSPasteboard` multi-UTI & PNG/TIFF bridging, `NSDraggingManager` non-retained window tracking, LP64 `NSInteger`/`NSUInteger`/`CGFloat` header/override alignment across `NSCell`/`NSControl`/`NSView`/`NSWindow`/`NSPasteboard`/`NSDragging`, `NSWindow` & `NSCursor` implementations, plus clearing `NSApp._keyWindow`/`_mainWindow` on window close/`NSWindowOut`.
+- **Audio / CGEvent / IOHID / Security / Network / Carbon / CoreServices**: Real host timing & HAL/PCM/render loop in `CoreAudio`/`AudioToolbox`/`AudioUnit`; `CGEventTap*`/`CGEventPost*` in `CGEvent.m`; `CFRuntime` `IOHIDManager` in `IOKitRuntime.c`; persistent Keychain & X.509 `SecTrust` in `SecurityRuntime.c`; `getifaddrs`/`NET_RT_DUMP`/`/etc/resolv.conf` in `SystemConfigurationRuntime.c`; `CGContext`-backed `HIThemeDraw*`, `GetAliasSizeFromPtr`, UTF-16 `FSGetCatalogInfo`, `LSOpenFromRefSpec`, `SMJobBless`, and 5-arg `CUIDraw`.
+
+#### 2. Uncommitted Batch 2 (in working tree — see `AGENTS.md`)
+Implemented across 53 files (`CoreMedia`, `VideoToolbox`, `AVFoundation`, `AppKit`, `CoreGraphics`, `Foundation`, `LaunchServices`/`UTTypes`, `ApplicationServicesRuntime`, `WSDisplay`, `CoreMIDI`, `Metal`, `CoreLocation`, `AddressBook`, `MediaPlayer`, `Vision`, `CoreData`). Rebuilt cleanly and verified on `firefox_new.img` via `verify_compat.py` (`web_check: PASS`, `compat_check: PASS`, `openurl` fixed after resolving recursive `gLSDbInitLock` deadlock and returning bridged ObjC `NSString`/`NSArray` objects from `UTTypes.mm`/`LaunchServices.mm`). **`verify_wm.py` and git commit/push have not yet been run for Batch 2.**
+
+#### 3. Current Interactive Firefox Blocker (Freeze Under Real User Input)
+- While scripted startup/rendering of `http://fixture.test:8123/http-index.html` passes in `verify_compat.py`, interactive Firefox usage via `tools/bootlab/launch_interactive.py --img tools/bootlab/work/firefox_new.img` reached 7 level-4 windows (`l4=7`, including `win=9109506` at `450x120`) and eventually froze the UI without recovering.
+- Tail of `tools/bootlab/work/interactive_serial.log` recorded:
+  `[WS] sendInlineData failed to port 5891: 0x10000004` (`MACH_SEND_TIMED_OUT`).
+- In `CoreServices/WindowServer/WindowServer.m:4465-4496`, `sendInlineData:length:withCode:toPort:` retries 4 times (`500 -> 1000 -> 2000 -> 4000ms` = `7.5s` synchronous block on WindowServer's main loop per failed send). Any blocked client port queues up WindowServer event delivery for the whole desktop. Next diagnostic step: sample the blocked app PID owning that port during the hang and make WindowServer avoid 7.5s synchronous event-send stalls.

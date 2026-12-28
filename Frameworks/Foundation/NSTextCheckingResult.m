@@ -1,6 +1,32 @@
 #import <Foundation/NSTextCheckingResult.h>
 #import <Foundation/NSRaise.h>
 #import <Foundation/NSDictionary.h>
+#import <Foundation/NSNumber.h>
+#import <Foundation/NSString.h>
+#import <Foundation/NSArray.h>
+#import <Foundation/NSDate.h>
+#import <Foundation/NSTimeZone.h>
+#import <Foundation/NSURL.h>
+#import <Foundation/NSOrthography.h>
+
+NSString * const NSTextCheckingNameKey = @"Name";
+NSString * const NSTextCheckingJobTitleKey = @"JobTitle";
+NSString * const NSTextCheckingOrganizationKey = @"Organization";
+NSString * const NSTextCheckingStreetKey = @"Street";
+NSString * const NSTextCheckingCityKey = @"City";
+NSString * const NSTextCheckingStateKey = @"State";
+NSString * const NSTextCheckingZIPKey = @"ZIP";
+NSString * const NSTextCheckingCountryKey = @"Country";
+NSString * const NSTextCheckingPhoneKey = @"Phone";
+
+static NSString * const kAddressComponentsKey = @"addressComponents";
+static NSString * const kReplacementStringKey = @"replacementString";
+static NSString * const kDateKey = @"date";
+static NSString * const kTimeZoneKey = @"timeZone";
+static NSString * const kDurationKey = @"duration";
+static NSString * const kGrammarDetailsKey = @"grammarDetails";
+static NSString * const kURLKey = @"URL";
+static NSString * const kOrthographyKey = @"orthography";
 
 @implementation NSTextCheckingResult
 
@@ -12,7 +38,7 @@
 }
 
 -initWithResultType:(NSTextCheckingType)resultType range:(NSRange)range property:property name:(NSString *)name {
-   NSDictionary *properties=[NSDictionary dictionaryWithObject:property forKey:name];
+   NSDictionary *properties=(property!=nil && name!=nil)?[NSDictionary dictionaryWithObject:property forKey:name]:nil;
 
    return [self initWithResultType:resultType range:range properties:properties];
 }
@@ -23,53 +49,55 @@
 }
 
 +(NSTextCheckingResult *)addressCheckingResultWithRange:(NSRange)range components:(NSDictionary *)components {
-    NSUnimplementedMethod();
-    return nil;
+   NSDictionary *copied=(components!=nil)?[[components copy] autorelease]:nil;
+   return [[[self alloc] initWithResultType:NSTextCheckingTypeAddress range:range property:copied name:kAddressComponentsKey] autorelease];
 }
 
 +(NSTextCheckingResult *)correctionCheckingResultWithRange:(NSRange)range replacementString:(NSString *)replacement {
-    NSUnimplementedMethod();
-    return nil;
+   NSDictionary *props=(replacement!=nil)?[NSDictionary dictionaryWithObject:[[replacement copy] autorelease] forKey:kReplacementStringKey]:nil;
+   return [[[self alloc] initWithResultType:NSTextCheckingTypeCorrection range:range properties:props] autorelease];
 }
 
 +(NSTextCheckingResult *)dashCheckingResultWithRange:(NSRange)range replacementString:(NSString *)replacement {
-    NSUnimplementedMethod();
-    return nil;
+   NSDictionary *props=(replacement!=nil)?[NSDictionary dictionaryWithObject:[[replacement copy] autorelease] forKey:kReplacementStringKey]:nil;
+   return [[[self alloc] initWithResultType:NSTextCheckingTypeDash range:range properties:props] autorelease];
 }
 
 +(NSTextCheckingResult *)dateCheckingResultWithRange:(NSRange)range date:(NSDate *)date {
-    NSUnimplementedMethod();
-    return nil;
+   return [[[self alloc] initWithResultType:NSTextCheckingTypeDate range:range property:date name:kDateKey] autorelease];
 }
 
 +(NSTextCheckingResult *)dateCheckingResultWithRange:(NSRange)range date:(NSDate *)date timeZone:(NSTimeZone *)timeZone duration:(NSTimeInterval)duration {
-    NSUnimplementedMethod();
-    return nil;
+   NSMutableDictionary *props=[NSMutableDictionary dictionary];
+   if(date!=nil)
+    [props setObject:date forKey:kDateKey];
+   if(timeZone!=nil)
+    [props setObject:timeZone forKey:kTimeZoneKey];
+   [props setObject:[NSNumber numberWithDouble:duration] forKey:kDurationKey];
+   return [[[self alloc] initWithResultType:NSTextCheckingTypeDate range:range properties:props] autorelease];
 }
 
 +(NSTextCheckingResult *)grammarCheckingResultWithRange:(NSRange)range details:(NSArray *)details {
-    NSUnimplementedMethod();
-    return nil;
+   NSArray *copied=(details!=nil)?[[details copy] autorelease]:nil;
+   return [[[self alloc] initWithResultType:NSTextCheckingTypeGrammar range:range property:copied name:kGrammarDetailsKey] autorelease];
 }
 
 +(NSTextCheckingResult *)linkCheckingResultWithRange:(NSRange)range URL:(NSURL *)url {
-    NSUnimplementedMethod();
-    return nil;
+   return [[[self alloc] initWithResultType:NSTextCheckingTypeLink range:range property:url name:kURLKey] autorelease];
 }
 
 +(NSTextCheckingResult *)orthographyCheckingResultWithRange:(NSRange)range orthography:(NSOrthography *)orthography {
-    NSUnimplementedMethod();
-    return nil;
+   return [[[self alloc] initWithResultType:NSTextCheckingTypeOrthography range:range property:orthography name:kOrthographyKey] autorelease];
 }
 
 +(NSTextCheckingResult *)quoteCheckingResultWithRange:(NSRange)range replacementString:(NSString *)replacement {
-    NSUnimplementedMethod();
-    return nil;
+   NSDictionary *props=(replacement!=nil)?[NSDictionary dictionaryWithObject:[[replacement copy] autorelease] forKey:kReplacementStringKey]:nil;
+   return [[[self alloc] initWithResultType:NSTextCheckingTypeQuote range:range properties:props] autorelease];
 }
 
 +(NSTextCheckingResult *)replacementCheckingResultWithRange:(NSRange)range replacementString:(NSString *)replacement {
-    NSUnimplementedMethod();
-    return nil;
+   NSDictionary *props=(replacement!=nil)?[NSDictionary dictionaryWithObject:[[replacement copy] autorelease] forKey:kReplacementStringKey]:nil;
+   return [[[self alloc] initWithResultType:NSTextCheckingTypeReplacement range:range properties:props] autorelease];
 }
 
 +(NSTextCheckingResult *)spellCheckingResultWithRange:(NSRange)range {
@@ -77,51 +105,43 @@
 }
 
 -(NSDictionary *)addressComponents {
-    NSUnimplementedMethod();
-    return nil;
+   return [_properties objectForKey:kAddressComponentsKey];
 }
 
 -(NSDate *)date {
-    NSUnimplementedMethod();
-    return nil;
+   return [_properties objectForKey:kDateKey];
 }
 
 -(NSTimeInterval)duration {
-    NSUnimplementedMethod();
-    return 0;
+   return [[_properties objectForKey:kDurationKey] doubleValue];
 }
 
 -(NSArray *)grammarDetails {
-    NSUnimplementedMethod();
-    return nil;
+   return [_properties objectForKey:kGrammarDetailsKey];
 }
 
 -(NSOrthography *)orthography {
-    NSUnimplementedMethod();
-    return nil;
+   return [_properties objectForKey:kOrthographyKey];
 }
 
 -(NSRange)range {
-    return _range;
+   return _range;
 }
 
 -(NSString *)replacementString {
-    NSUnimplementedMethod();
-    return nil;
+   return [_properties objectForKey:kReplacementStringKey];
 }
 
 -(NSTextCheckingType)resultType {
-    return _resultType;
+   return _resultType;
 }
 
 -(NSTimeZone *)timeZone {
-    NSUnimplementedMethod();
-    return nil;
+   return [_properties objectForKey:kTimeZoneKey];
 }
 
 -(NSURL *)URL {
-    NSUnimplementedMethod();
-    return nil;
+   return [_properties objectForKey:kURLKey];
 }
 
 @end

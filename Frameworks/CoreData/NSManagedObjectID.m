@@ -1,22 +1,25 @@
 #import <CoreData/NSManagedObjectID.h>
 #import <CoreData/NSEntityDescription.h>
 #import <CoreData/NSManagedObjectModel.h>
-#import <Foundation/NSRaise.h>
 #import <Foundation/NSString.h>
 #import <Foundation/NSURL.h>
 #import <CoreFoundation/CFUUID.h>
+#import <objc/runtime.h>
 
 @implementation NSManagedObjectID
 
 -initWithEntity:(NSEntityDescription *)entity {
+   if((self=[super init])==nil)
+    return nil;
+
    _entity=[entity retain];
    _isTemporaryID=YES;
    _storeIdentifier=nil;
-   
+
    CFUUIDRef uuid=CFUUIDCreate(NULL);
    _referenceObject=(NSString *)CFUUIDCreateString(NULL,uuid);
    CFRelease(uuid);
-   
+
    return self;
 }
 
@@ -30,8 +33,9 @@
 /* NSManagedObjectID is hashed/equal by ptr value, they are uniqued per persistent store and should be the same instance for all
    references to the same underlying NSManagedObject
  */
- 
+
 -copyWithZone:(NSZone *)zone {
+   (void)zone;
    return [self retain];
 }
 
@@ -52,9 +56,17 @@
 }
 
 -(NSURL *)URIRepresentation {
-   NSString *path=[[_entity name] stringByAppendingPathComponent:_referenceObject];
-   NSString *host=_isTemporaryID?@"":_storeIdentifier;
-   
+   NSString *entityName=[_entity name];
+   NSString *refString=[_referenceObject description];
+   NSString *host=(_isTemporaryID || _storeIdentifier==nil)?@"":_storeIdentifier;
+
+   if(entityName==nil)
+    entityName=@"";
+   if(refString==nil)
+    refString=@"";
+
+   NSString *path=[NSString stringWithFormat:@"/%@/%@",entityName,refString];
+
    return [[[NSURL alloc] initWithScheme:@"x-coredata" host:host path:path] autorelease];
 }
 
@@ -69,7 +81,7 @@
 }
 
 -(void)setReferenceObject:value {
-   _isTemporaryID=NO;
+   _isTemporaryID=(value==nil);
    value=[value copy];
    [_referenceObject release];
    _referenceObject=value;
@@ -80,8 +92,7 @@
 }
 
 -(NSString *)description {
-   return [NSString stringWithFormat:@"<%@ %p temp=%d, ref=%@>",isa,self,_isTemporaryID,_referenceObject];
+   return [NSString stringWithFormat:@"<%@ %p temp=%d, ref=%@>",object_getClass(self),self,_isTemporaryID,_referenceObject];
 }
 
 @end
-

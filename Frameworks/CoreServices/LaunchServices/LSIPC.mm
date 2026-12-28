@@ -37,18 +37,29 @@ static void dictIterator(const launch_data_t lval, const char *key, void *ctx)
 }
 
 id objectWithLaunchData(launch_data_t data) {
+    if(data == NULL)
+        return nil;
     switch(launch_data_get_type(data)) {
-        case LAUNCH_DATA_STRING:
-            return [NSString stringWithUTF8String:launch_data_get_string(data)];
+        case LAUNCH_DATA_STRING: {
+            const char *s = launch_data_get_string(data);
+            return s ? [NSString stringWithUTF8String:s] : nil;
+        }
         case LAUNCH_DATA_INTEGER:
-            return [NSNumber numberWithInt:launch_data_get_integer(data)];
+            return [NSNumber numberWithLongLong:launch_data_get_integer(data)];
+        case LAUNCH_DATA_REAL:
+            return [NSNumber numberWithDouble:launch_data_get_real(data)];
         case LAUNCH_DATA_BOOL:
             return [NSNumber numberWithBool:launch_data_get_bool(data)];
+        case LAUNCH_DATA_OPAQUE: {
+            const void *bytes = launch_data_get_opaque(data);
+            size_t sz = launch_data_get_opaque_size(data);
+            return (bytes != NULL || sz == 0) ? [NSData dataWithBytes:bytes length:sz] : nil;
+        }
         case LAUNCH_DATA_ARRAY:
         {
             NSMutableArray *array = [NSMutableArray arrayWithCapacity:
                 launch_data_array_get_count(data)];
-            for(int i = 0; i < launch_data_array_get_count(data); ++i) {
+            for(size_t i = 0; i < launch_data_array_get_count(data); ++i) {
                 id v = objectWithLaunchData(launch_data_array_get_index(data, i));
                 if(v != nil)
                     [array addObject:v];
@@ -76,10 +87,26 @@ id objectWithLaunchData(launch_data_t data) {
 }
 
 launch_data_t launchDataWithObject(NSObject *object) {
-    if([object isKindOfClass:[NSString class]])
-        return launch_data_new_string([(NSString *)object UTF8String]);
-    if([object isKindOfClass:[NSNumber class]])
-        return launch_data_new_integer([(NSNumber *)object intValue]);
+    if(object == nil)
+        return NULL;
+    if([object isKindOfClass:[NSString class]]) {
+        const char *utf8 = [(NSString *)object UTF8String];
+        return utf8 ? launch_data_new_string(utf8) : NULL;
+    }
+    if([object isKindOfClass:[NSNumber class]]) {
+        if(CFGetTypeID((__bridge CFTypeRef)object) == CFBooleanGetTypeID())
+            return launch_data_new_bool([(NSNumber *)object boolValue] ? true : false);
+        const char *type = [(NSNumber *)object objCType];
+        if(type != NULL && (type[0] == 'f' || type[0] == 'd'))
+            return launch_data_new_real([(NSNumber *)object doubleValue]);
+        if(type != NULL && type[0] == 'B')
+            return launch_data_new_bool([(NSNumber *)object boolValue] ? true : false);
+        return launch_data_new_integer([(NSNumber *)object longLongValue]);
+    }
+    if([object isKindOfClass:[NSData class]]) {
+        NSData *d = (NSData *)object;
+        return launch_data_new_opaque([d bytes], [d length]);
+    }
     if([object isKindOfClass:[NSArray class]])
         return launchDataWithArray((NSArray *)object);
     if([object isKindOfClass:[NSDictionary class]])
@@ -89,21 +116,33 @@ launch_data_t launchDataWithObject(NSObject *object) {
 }
 
 launch_data_t launchDataWithArray(NSArray *array) {
+    if(array == nil)
+        return NULL;
     launch_data_t l_array = launch_data_alloc(LAUNCH_DATA_ARRAY);
-    for(int i = 0; i < [array count]; ++i)
-        launch_data_array_set_index(l_array, launchDataWithObject([array
-            objectAtIndex:i]), i);
+    size_t idx = 0;
+    for(NSUInteger i = 0; i < [array count]; ++i) {
+        launch_data_t elem = launchDataWithObject([array objectAtIndex:i]);
+        if(elem != NULL)
+            launch_data_array_set_index(l_array, elem, idx++);
+    }
 
     return l_array;
 }
 
 launch_data_t launchDataWithDictionary(NSDictionary *dict) {
+    if(dict == nil)
+        return NULL;
     launch_data_t l_dict = launch_data_alloc(LAUNCH_DATA_DICTIONARY);
     NSEnumerator *keys = [dict keyEnumerator];
     NSString *key;
-    while(key = [keys nextObject])
-        launch_data_dict_insert(l_dict, launchDataWithObject([dict
-            objectForKey:key]), [key UTF8String]);
+    while((key = [keys nextObject]) != nil) {
+        if(![key isKindOfClass:[NSString class]])
+            continue;
+        const char *kutf8 = [key UTF8String];
+        launch_data_t val = launchDataWithObject([dict objectForKey:key]);
+        if(kutf8 != NULL && val != NULL)
+            launch_data_dict_insert(l_dict, val, kutf8);
+    }
 
     return l_dict;
 }

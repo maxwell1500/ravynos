@@ -244,3 +244,13 @@ SDL2 program with no ravynOS-specific code; it builds with `cmake --toolchain ra
 SDL2 and zlib through `ravynos-pkg-config`, and in the guest creates a 640x480 window, renders a block grid
 through the software renderer, presents three frames and writes
 `PASS sdl2-port: video=ravynOS renderer=software surface=640x480 zlib=1.3.2`.
+
+---
+
+## G. December 2026 Compatibility & Stub Remediation Update (2026-12-14)
+
+Since §F3 above (2026-10-26), the stubbed userland frameworks have been substantially filled in across two major batches (Batch 1 committed at `20bdf27baa`; Batch 2 currently uncommitted in the working tree — see [AGENTS.md](AGENTS.md)):
+- **Security, IOKit & SystemConfiguration** (`20bdf27baa`): Persistent per-user Keychain plist (`~/Library/Keychains/login.keychain-db`) + X.509 DER `SecCertificate`/`SecTrust`; `CFRuntime`-backed `IOHIDManager` in `IOKitRuntime.c`; live `getifaddrs()`, kernel `NET_RT_DUMP` routing, and `/etc/resolv.conf` DNS in `SystemConfigurationRuntime.c`.
+- **Audio, Event Taps, CoreFoundation, Carbon & WindowServer** (`20bdf27baa`): Mach host timing + HAL/PCM conversion/threaded render loop in `CoreAudio`/`AudioToolbox`/`AudioUnit`; `CGEventTap*`/`CGEventPost*` in `CGEvent.m`; `CFURL` resource properties/`CFAttributedString`/ICU `CFStringTokenizer` in `CoreFoundation/CompatSymbols.c`; `CGContext` `HIThemeDraw*` in `Carbon.c`; `kWSWindowListQuery`/`kWSRunningAppsQuery`/`kWSWindowListCreateImage` RPCs powering `CGWindowList*` and `NSWorkspace`; AppKit LP64 signature alignment (`NSCell`/`NSControl`/`NSView`/`NSWindow`/`NSPasteboard`/`NSDragging`), multi-UTI `NSPasteboard` bridging, and `NSWindow` close lifetime fixes.
+- **Uncommitted Batch 2 (on disk, verified on `verify_compat.py`; `verify_wm.py` pending)**: `CoreMedia`/`VideoToolbox`/`AVFoundation` `CFRuntime`/ObjC implementations; `NSAttributedString`/`NSSpellChecker`/`NSView`/`NSApplication`/`NSOpenGLContext`/`NSBitmapImageRep` AppKit completions; `Foundation` `NSHTTPCookie*`/`NSURL*`/`NSString`/`NSTextCheckingResult`/`NSBundle`/`NSLocale`/`NSUserDefaults`; `LaunchServices`/`UTTypes` MIME+dynamic `dyn.*` UTIs with bridged ObjC returns; `ApplicationServices` (`HIShape`, Carbon `Pasteboard`, `AXTextMarker`, PDF `PrintCore`); `CoreMIDI` `CFRuntime` + `Metal`/`CoreLocation`/`AddressBook`/`MediaPlayer`/`Vision`/`CoreData`.
+- **Current open blocker**: Interactive Firefox ESR (`firefox_new.img`) still freezes after multi-window launch with `[WS] sendInlineData failed to port 5891: 0x10000004` (`MACH_SEND_TIMED_OUT` in `WindowServer.m`); see `AGENTS.md` §4 for exact resume steps.

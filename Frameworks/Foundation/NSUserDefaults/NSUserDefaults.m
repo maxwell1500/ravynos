@@ -19,8 +19,16 @@ THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR IMPLI
 #import <Foundation/NSPlatform.h>
 #import <Foundation/NSPersistantDomain.h>
 #import <Foundation/NSRaiseException.h>
+#import <Foundation/NSNotificationCenter.h>
+#import <Foundation/NSException.h>
+#import <Foundation/NSSet.h>
+#import <Foundation/NSFileManager.h>
+#import <Foundation/NSPathUtilities.h>
+#import <objc/runtime.h>
 #include <unistd.h>
 #include <langinfo.h>
+
+static char kNSUserDefaultsVolatileDomainsKey;
 
 NSString * const NSGlobalDomain=@"NSGlobalDomain";
 NSString * const NSArgumentDomain=@"NSArgumentDomain";
@@ -159,9 +167,19 @@ NSString * const NSUserDefaultsDidChangeNotification=@"NSUserDefaultsDidChangeNo
    return [self init];
 }
 
+-(NSMutableSet *)_volatileDomainSet {
+   NSMutableSet *set = objc_getAssociatedObject(self, &kNSUserDefaultsVolatileDomainsKey);
+   if (set == nil) {
+    set = [[NSMutableSet alloc] initWithObjects:NSArgumentDomain, NSRegistrationDomain, nil];
+    objc_setAssociatedObject(self, &kNSUserDefaultsVolatileDomainsKey, set, OBJC_ASSOCIATION_RETAIN);
+    [set release];
+   }
+   return set;
+}
+
 -initWithUser:(NSString *)user {
-   NSUnimplementedMethod();
-   return nil;
+   (void)user;
+   return [self init];
 }
 static void udtrace(const char *s)
 {
@@ -182,7 +200,11 @@ static NSUserDefaults* stdUserDefaults = nil;
 }
 
 +(void)resetStandardUserDefaults {
-   NSUnimplementedMethod();
+   @synchronized(self) {
+    [stdUserDefaults synchronize];
+    [stdUserDefaults release];
+    stdUserDefaults = nil;
+   }
 }
 
 + (BOOL)standardUserDefaultsAvailable
@@ -191,11 +213,58 @@ static NSUserDefaults* stdUserDefaults = nil;
 }
 
 -(void)addSuiteNamed:(NSString *)name {
-   NSUnimplementedMethod();
+   if (name == nil || [name length] == 0)
+    return;
+   if ([name isEqualToString:[[NSProcessInfo processInfo] processName]] ||
+       [name isEqualToString:NSGlobalDomain])
+    return;
+
+   @synchronized(self) {
+    if ([_domains objectForKey:name] == nil) {
+     NSPersistantDomain *domain = [[[NSPlatform currentPlatform] persistantDomainClass] persistantDomainWithName:name];
+     if (domain != nil)
+      [_domains setObject:domain forKey:name];
+    }
+    if (![_searchList containsObject:name]) {
+     NSMutableArray *updated = [_searchList mutableCopy];
+     NSString *procName = [[NSProcessInfo processInfo] processName];
+     NSUInteger idx = [updated indexOfObject:procName];
+     if (idx != NSNotFound)
+      [updated insertObject:name atIndex:idx + 1];
+     else
+      [updated insertObject:name atIndex:0];
+     [_searchList release];
+     _searchList = [[NSArray alloc] initWithArray:updated];
+     [updated release];
+    }
+    [_dictionaryRep release];
+    _dictionaryRep = nil;
+   }
 }
 
 -(void)removeSuiteNamed:(NSString *)name {
-   NSUnimplementedMethod();
+   if (name == nil || [name length] == 0)
+    return;
+
+   @synchronized(self) {
+    if ([_searchList containsObject:name]) {
+     NSMutableArray *updated = [_searchList mutableCopy];
+     [updated removeObject:name];
+     [_searchList release];
+     _searchList = [[NSArray alloc] initWithArray:updated];
+     [updated release];
+    }
+    if (![name isEqualToString:NSArgumentDomain] &&
+        ![name isEqualToString:NSRegistrationDomain] &&
+        ![name isEqualToString:NSGlobalDomain] &&
+        ![name isEqualToString:@"Foundation"] &&
+        ![name isEqualToString:@"SystemApplication"] &&
+        ![name isEqualToString:[[NSProcessInfo processInfo] processName]]) {
+     [_domains removeObjectForKey:name];
+    }
+    [_dictionaryRep release];
+    _dictionaryRep = nil;
+   }
 }
 
 -(NSArray *)searchList {
@@ -251,17 +320,39 @@ static NSUserDefaults* stdUserDefaults = nil;
 
 
 -(NSArray *)volatileDomainNames {
-   NSUnimplementedMethod();
-   return nil;
+   @synchronized(self) {
+    return [[self _volatileDomainSet] allObjects];
+   }
 }
 
 -(NSArray *)persistentDomainNames {
-    return [NSArray arrayWithObject:[[NSProcessInfo processInfo] processName]];
+   @synchronized(self) {
+    NSMutableArray *names = [NSMutableArray array];
+    NSMutableSet *vol = [self _volatileDomainSet];
+    NSEnumerator *e = [_domains keyEnumerator];
+    NSString *key;
+    while ((key = [e nextObject]) != nil) {
+     if (![vol containsObject:key] &&
+         ![key isEqualToString:@"Foundation"] &&
+         ![key isEqualToString:@"SystemApplication"]) {
+      [names addObject:key];
+     }
+    }
+    if ([names count] == 0)
+     return [NSArray arrayWithObject:[[NSProcessInfo processInfo] processName]];
+    return names;
+   }
 }
 
 -(NSDictionary *)volatileDomainForName:(NSString *)name {
-   NSUnimplementedMethod();
-   return nil;
+   if (name == nil)
+    return nil;
+   @synchronized(self) {
+    if (![[self _volatileDomainSet] containsObject:name])
+     return nil;
+    NSDictionary *dom = [_domains objectForKey:name];
+    return (dom != nil) ? [NSDictionary dictionaryWithDictionary:dom] : nil;
+   }
 }
 
 -(NSDictionary *)persistentDomainForName:(NSString *)name {
@@ -283,21 +374,104 @@ static NSUserDefaults* stdUserDefaults = nil;
 
 -(void)setVolatileDomain:(NSDictionary *)domain
   forName:(NSString *)name {
-   NSUnimplementedMethod();
+   if (name == nil || domain == nil)
+    return;
+   @synchronized(self) {
+    NSMutableDictionary *copy = [domain mutableCopy];
+    [_domains setObject:copy forKey:name];
+    [copy release];
+    [[self _volatileDomainSet] addObject:name];
+    if (![_searchList containsObject:name]) {
+     NSMutableArray *updated = [_searchList mutableCopy];
+     NSUInteger regIdx = [updated indexOfObject:NSRegistrationDomain];
+     if (regIdx != NSNotFound)
+      [updated insertObject:name atIndex:regIdx];
+     else
+      [updated addObject:name];
+     [_searchList release];
+     _searchList = [[NSArray alloc] initWithArray:updated];
+     [updated release];
+    }
+    [_dictionaryRep release];
+    _dictionaryRep = nil;
+   }
 }
 
 -(void)setPersistentDomain:(NSDictionary *)domain
    forName:(NSString *)name {
-   NSUnimplementedMethod();
+   if (name == nil || domain == nil)
+    return;
+   @synchronized(self) {
+    NSPersistantDomain *pDomain = [_domains objectForKey:name];
+    if (pDomain == nil || ![pDomain isKindOfClass:[[NSPlatform currentPlatform] persistantDomainClass]]) {
+     pDomain = [[[NSPlatform currentPlatform] persistantDomainClass] persistantDomainWithName:name];
+     if (pDomain != nil)
+      [_domains setObject:pDomain forKey:name];
+    }
+    if (pDomain != nil) {
+     NSArray *existingKeys = [pDomain allKeys];
+     NSEnumerator *ke = [existingKeys objectEnumerator];
+     NSString *k;
+     while ((k = [ke nextObject]) != nil)
+      [pDomain removeObjectForKey:k];
+
+     ke = [domain keyEnumerator];
+     while ((k = [ke nextObject]) != nil) {
+      id v = [domain objectForKey:k];
+      if (v != nil)
+       [pDomain setObject:v forKey:k];
+     }
+     if([pDomain respondsToSelector:@selector(synchronize)])
+      [(id)pDomain synchronize];
+    }
+    [_dictionaryRep release];
+    _dictionaryRep = nil;
+    [[NSNotificationCenter defaultCenter] postNotificationName:NSUserDefaultsDidChangeNotification object:self];
+   }
 }
 
 
 -(void)removeVolatileDomainForName:(NSString *)name {
-   NSUnimplementedMethod();
+   if (name == nil)
+    return;
+   @synchronized(self) {
+    [[self _volatileDomainSet] removeObject:name];
+    [_domains removeObjectForKey:name];
+    if ([_searchList containsObject:name]) {
+     NSMutableArray *updated = [_searchList mutableCopy];
+     [updated removeObject:name];
+     [_searchList release];
+     _searchList = [[NSArray alloc] initWithArray:updated];
+     [updated release];
+    }
+    [_dictionaryRep release];
+    _dictionaryRep = nil;
+   }
 }
 
 -(void)removePersistentDomainForName:(NSString *)name {
-   NSUnimplementedMethod();
+   if (name == nil)
+    return;
+   @synchronized(self) {
+    NSPersistantDomain *pDomain = [_domains objectForKey:name];
+    if (pDomain != nil && [pDomain isKindOfClass:[[NSPlatform currentPlatform] persistantDomainClass]]) {
+     NSArray *existingKeys = [pDomain allKeys];
+     NSEnumerator *ke = [existingKeys objectEnumerator];
+     NSString *k;
+     while ((k = [ke nextObject]) != nil)
+      [pDomain removeObjectForKey:k];
+     if([pDomain respondsToSelector:@selector(synchronize)])
+      [(id)pDomain synchronize];
+    }
+    NSString *plistPath = [[[NSHomeDirectory() stringByAppendingPathComponent:@"Library/Preferences"]
+                            stringByAppendingPathComponent:name] stringByAppendingPathExtension:@"plist"];
+    [[NSFileManager defaultManager] removeItemAtPath:plistPath error:NULL];
+    if (![name isEqualToString:[[NSProcessInfo processInfo] processName]])
+     [_domains removeObjectForKey:name];
+    [_dictionaryRep release];
+    _dictionaryRep = nil;
+    [[NSNotificationCenter defaultCenter] postNotificationName:NSUserDefaultsDidChangeNotification object:self];
+   }
 }
 
 -(BOOL)synchronize {
@@ -317,6 +491,7 @@ static NSUserDefaults* stdUserDefaults = nil;
      [domain reload];
    }
 
+   [_dictionaryRep release];
    _dictionaryRep=nil;
    return YES;
 }
@@ -463,13 +638,14 @@ static NSUserDefaults* stdUserDefaults = nil;
 }
 
 -(BOOL)objectIsForcedForKey:(NSString *)key {
-   NSUnimplementedMethod();
-   return 0;
+   (void)key;
+   return NO;
 }
 
 -(BOOL)objectIsForcedForKey:(NSString *)key inDomain:(NSString *)domain {
-   NSUnimplementedMethod();
-   return 0;
+   (void)key;
+   (void)domain;
+   return NO;
 }
 
 @end

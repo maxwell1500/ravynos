@@ -9,6 +9,15 @@ that way.
 
 ## Quick start
 
+> **Current Resume Status (2026-12-14):** The historical `2026-10-02` section below documents the initial early-kernel bringup (`manifest_cpmv.json`). The current branch (`darwin`, `HEAD` at `20bdf27baa`, with uncommitted Batch 2 changes on disk) boots the full GUI desktop (`manifest_gui.json` / `work/manifest_firefox_new.json`) via:
+> - `bash tools/bootlab/build-libraries.sh --frameworks ...` (rebuilds frameworks & stages `Developer/ravynOS.sdk`)
+> - `python3 tools/bootlab/mkimage.py` (`boot.img` 512 MiB / `firefox_new.img` 1024 MiB)
+> - `python3 tools/bootlab/verify_compat.py --img tools/bootlab/work/firefox_new.img --boot-timeout 300` (27 fixtures + Firefox ESR render)
+> - `python3 tools/bootlab/verify_wm.py --img tools/bootlab/work/boot.img` (30 WindowServer/UI checks)
+> - `python3 tools/bootlab/launch_interactive.py --img tools/bootlab/work/firefox_new.img` (Cocoa + `vnc://127.0.0.1:5900`)
+>
+> See root [AGENTS.md](../../AGENTS.md) and [tests/compat/firefox-blockers.md](../../tests/compat/firefox-blockers.md) for current working-tree state, staging traps, and open blockers.
+
 ```sh
 tools/bootlab/run.sh full      # build kernel + init + image, boot, watch serial
 ```

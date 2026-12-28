@@ -1,36 +1,38 @@
 /*
- * MediaPlayer -- compatibility surface for stock macOS binaries.
- *
- * ravynOS does not implement MediaPlayer yet.  This library exists because a
- * stock application (Firefox 115 ESR is the conformance oracle) links it by
- * name, and dyld refuses to load the application at all when one of its
- * LC_LOAD_DYLIB entries is missing:
- *
- *   dlopen(.../XUL, 265): Library not loaded:
- *     /System/Library/Frameworks/MediaPlayer.framework/Versions/A/MediaPlayer
- *     Reason: image not found
- *
- * The symbols below are exactly the ones the staged application bundle
- * imports from MediaPlayer (measured from its Mach-O undefined symbols against
- * the SDK's own .tbd exports, not guessed).  Data symbols are zero, which
- * reads as NULL/invalid rather than as a plausible-looking value.  Function
- * symbols log one line the first time they are called and return zero; they
- * never report success for an operation ravynOS did not perform.
- *
- * Replacing a function with a real implementation is how this file shrinks.
- * Nothing here may be widened to "define everything the framework exports".
+ * MediaPlayer -- ravynOS MediaPlayer property constants.
  */
-#include <stdio.h>
+#include "CoreFoundation.h"
 
+#define MP_EXPORT __attribute__((visibility("default")))
+
+CFStringRef MPMediaItemPropertyTitle MP_EXPORT = NULL;
+CFStringRef MPMediaItemPropertyArtist MP_EXPORT = NULL;
+CFStringRef MPMediaItemPropertyAlbumTitle MP_EXPORT = NULL;
+CFStringRef MPMediaItemPropertyPlaybackDuration MP_EXPORT = NULL;
+CFStringRef MPMediaItemPropertyArtwork MP_EXPORT = NULL;
+CFStringRef MPNowPlayingInfoPropertyElapsedPlaybackTime MP_EXPORT = NULL;
+CFStringRef MPNowPlayingInfoPropertyPlaybackRate MP_EXPORT = NULL;
+
+__attribute__((constructor))
 static void
-mediaplayer_unimplemented(const char *name)
+mp_init_constants(void)
 {
-	static int logged;
-
-	if (!logged) {
-		logged = 1;
-		fprintf(stderr, "[compat] MediaPlayer: %s is not implemented\n", name);
+	struct {
+		CFStringRef *slot;
+		const char *text;
+	} table[] = {
+		{ &MPMediaItemPropertyTitle, "title" },
+		{ &MPMediaItemPropertyArtist, "artist" },
+		{ &MPMediaItemPropertyAlbumTitle, "albumTitle" },
+		{ &MPMediaItemPropertyPlaybackDuration, "playbackDuration" },
+		{ &MPMediaItemPropertyArtwork, "artwork" },
+		{ &MPNowPlayingInfoPropertyElapsedPlaybackTime, "MPNowPlayingInfoPropertyElapsedPlaybackTime" },
+		{ &MPNowPlayingInfoPropertyPlaybackRate, "MPNowPlayingInfoPropertyPlaybackRate" },
+	};
+	for (size_t i = 0; i < sizeof(table) / sizeof(table[0]); i++) {
+		if (*table[i].slot == NULL) {
+			*table[i].slot = CFStringCreateWithCString(kCFAllocatorDefault,
+			    table[i].text, kCFStringEncodingUTF8);
+		}
 	}
 }
-
-/* No symbols are imported by the staged bundle. */

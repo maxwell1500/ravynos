@@ -6,7 +6,14 @@ The above copyright notice and this permission notice shall be included in all c
 
 THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY, FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM, OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE SOFTWARE. */
 #import <Foundation/NSURLResponse.h>
+#import <Foundation/NSHTTPURLResponse.h>
 #import <Foundation/NSURL.h>
+#import <Foundation/NSString.h>
+#import <Foundation/NSPathUtilities.h>
+#import <Foundation/NSDictionary.h>
+#import <Foundation/NSEnumerator.h>
+#import <Foundation/NSCharacterSet.h>
+#import <Foundation/NSCoder.h>
 #import <Foundation/NSRaise.h>
 
 @implementation NSURLResponse
@@ -31,12 +38,37 @@ THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR IMPLI
 }
 
 -initWithCoder:(NSCoder *)coder {
-   NSUnimplementedMethod();
-   return nil;
+   if([coder allowsKeyedCoding]){
+    _url=[[coder decodeObjectForKey:@"URL"] retain];
+    _mimeType=[[coder decodeObjectForKey:@"MIMEType"] retain];
+    _expectedContentLength=[coder decodeIntegerForKey:@"expectedContentLength"];
+    _encoding=[[coder decodeObjectForKey:@"textEncodingName"] retain];
+   }
+   else {
+    _url=[[coder decodeObject] retain];
+    _mimeType=[[coder decodeObject] retain];
+    long long len=0;
+    [coder decodeValueOfObjCType:@encode(long long) at:&len];
+    _expectedContentLength=(NSInteger)len;
+    _encoding=[[coder decodeObject] retain];
+   }
+   return self;
 }
 
 -(void)encodeWithCoder:(NSCoder *)coder {
-   NSUnimplementedMethod();
+   if([coder allowsKeyedCoding]){
+    [coder encodeObject:_url forKey:@"URL"];
+    [coder encodeObject:_mimeType forKey:@"MIMEType"];
+    [coder encodeInteger:_expectedContentLength forKey:@"expectedContentLength"];
+    [coder encodeObject:_encoding forKey:@"textEncodingName"];
+   }
+   else {
+    [coder encodeObject:_url];
+    [coder encodeObject:_mimeType];
+    long long len=(long long)_expectedContentLength;
+    [coder encodeValueOfObjCType:@encode(long long) at:&len];
+    [coder encodeObject:_encoding];
+   }
 }
 
 
@@ -59,8 +91,46 @@ THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR IMPLI
 }
 
 -(NSString *)suggestedFilename {
-   NSUnimplementedMethod();
-   return nil;
+   if([self isKindOfClass:[NSHTTPURLResponse class]]){
+    NSDictionary *headers=[(NSHTTPURLResponse *)self allHeaderFields];
+    NSEnumerator *e=[headers keyEnumerator];
+    NSString *key;
+    while((key=[e nextObject])!=nil){
+     if([[key lowercaseString] isEqualToString:@"content-disposition"]){
+      NSString *cd=[headers objectForKey:key];
+      NSRange fnRange=[cd rangeOfString:@"filename=" options:NSCaseInsensitiveSearch];
+      if(fnRange.location!=NSNotFound){
+       NSString *rest=[cd substringFromIndex:NSMaxRange(fnRange)];
+       rest=[rest stringByTrimmingCharactersInSet:[NSCharacterSet whitespaceAndNewlineCharacterSet]];
+       if([rest hasPrefix:@"\""]){
+        rest=[rest substringFromIndex:1];
+        NSRange endQ=[rest rangeOfString:@"\""];
+        if(endQ.location!=NSNotFound)
+         rest=[rest substringToIndex:endQ.location];
+       }
+       else {
+        NSRange semi=[rest rangeOfString:@";"];
+        if(semi.location!=NSNotFound)
+         rest=[rest substringToIndex:semi.location];
+        rest=[rest stringByTrimmingCharactersInSet:[NSCharacterSet whitespaceAndNewlineCharacterSet]];
+       }
+       NSString *base=[rest lastPathComponent];
+       if([base length]>0 && ![base isEqualToString:@"/"])
+        return base;
+      }
+     }
+    }
+   }
+
+   NSString *last=[[_url path] lastPathComponent];
+   if([last length]>0 && ![last isEqualToString:@"/"])
+    return last;
+
+   NSString *host=[_url host];
+   if([host length]>0)
+    return host;
+
+   return @"unknown";
 }
 
 

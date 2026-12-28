@@ -7,8 +7,8 @@ FMWK_VERSION = A
 
 SRCS = CoreMIDI.c
 
-CFLAGS = -I${.CURDIR} -I${RAVYN_SDKROOT}/usr/include -I${ROOT_SOURCE_DIR}/Frameworks
-LDFLAGS = -lSystem
+CFLAGS = -I${.CURDIR} -I${RAVYN_SDKROOT}/System/Library/Frameworks/CoreFoundation.framework/Headers -I${RAVYN_SDKROOT}/usr/include -I${ROOT_SOURCE_DIR}/Frameworks
+LDFLAGS = -F${RAVYN_SDKROOT}/System/Library/Frameworks -Wl,-framework,CoreFoundation -lSystem
 
 # The in-repo SDK is an install product, not a source tree. Copy the bundle
 # into every SDK that is configured; the empty-string guard keeps a manual

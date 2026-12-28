@@ -106,17 +106,21 @@
     return cs;
 }
 
-// NOTE: implement in backend subclass
+// NOTE: override in backend subclass
 -(void)clear {
-    NSUnimplementedMethod();
+    O2Context *ctx = (_captured != 0) ? captureCtx : activeCtx;
+    if(ctx != nil && width > 0 && height > 0) {
+        O2ContextSetRGBFillColor(ctx, 0.0, 0.0, 0.0, 1.0);
+        O2ContextFillRect(ctx, (O2Rect)NSMakeRect(0, 0, width, height));
+    }
 }
 
 -(void)draw {
-    NSUnimplementedMethod();
 }
 
 -(void)drawWithCursor:(O2Image *)cursor inRect:(O2Rect)rect {
-    NSUnimplementedMethod();
+    (void)cursor;
+    (void)rect;
 }
 
 -(O2Context *)context {

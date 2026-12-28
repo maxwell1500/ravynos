@@ -8,25 +8,42 @@ THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR IMPLI
 #import <Foundation/NSURLProtocol.h>
 #import <Foundation/NSRaise.h>
 #import <Foundation/NSArray.h>
+#import <Foundation/NSDictionary.h>
+#import <Foundation/NSLock.h>
+#import <Foundation/NSURL.h>
+#import <Foundation/NSURLRequest.h>
+#import <objc/runtime.h>
 #import "NSURLProtocol_http.h"
 
 @implementation NSURLProtocol
 
 static NSMutableArray *_registeredClasses=nil;
+static NSRecursiveLock *_registryLock=nil;
+static char kNSURLProtocolRequestPropertiesKey;
 
 +(void)initialize {
    if(self==[NSURLProtocol class]){
+    _registryLock=[[NSRecursiveLock alloc] init];
     _registeredClasses=[NSMutableArray new];
     [_registeredClasses addObject:[NSURLProtocol_http class]];
    }
 }
 
 +(NSArray *)_registeredClasses {
-   return _registeredClasses;
+   [_registryLock lock];
+   NSArray *snapshot=[NSArray arrayWithArray:_registeredClasses];
+   [_registryLock unlock];
+   return snapshot;
 }
 
 +(BOOL)registerClass:(Class)cls {
+   if(cls==Nil || ![cls isSubclassOfClass:[NSURLProtocol class]])
+    return NO;
+
+   [_registryLock lock];
+   [_registeredClasses removeObjectIdenticalTo:cls];
    [_registeredClasses addObject:cls];
+   [_registryLock unlock];
    return YES;
 }
 
@@ -44,35 +61,69 @@ static NSMutableArray *_registeredClasses=nil;
 }
 
 +(void)unregisterClass:(Class)cls {
+   if(cls==Nil)
+    return;
+   [_registryLock lock];
    [_registeredClasses removeObjectIdenticalTo:cls];
+   [_registryLock unlock];
 }
 
 +propertyForKey:(NSString *)key inRequest:(NSURLRequest *)request {
-   NSUnimplementedMethod();
-   return 0;
+   if(key==nil || request==nil)
+    return nil;
+   id result=nil;
+   @synchronized(request){
+    NSMutableDictionary *props=objc_getAssociatedObject(request,&kNSURLProtocolRequestPropertiesKey);
+    result=[[[props objectForKey:key] retain] autorelease];
+   }
+   return result;
 }
 
 +(void)removePropertyForKey:(NSString *)key inRequest:(NSMutableURLRequest *)request {
-   NSUnimplementedMethod();
+   if(key==nil || request==nil)
+    return;
+   @synchronized(request){
+    NSMutableDictionary *props=objc_getAssociatedObject(request,&kNSURLProtocolRequestPropertiesKey);
+    [props removeObjectForKey:key];
+   }
 }
 
 +(void)setProperty:value forKey:(NSString *)key inRequest:(NSMutableURLRequest *)request {
-   NSUnimplementedMethod();
+   if(key==nil || request==nil)
+    return;
+   @synchronized(request){
+    NSMutableDictionary *props=objc_getAssociatedObject(request,&kNSURLProtocolRequestPropertiesKey);
+    if(props==nil){
+     if(value==nil)
+      return;
+     props=[NSMutableDictionary dictionary];
+     objc_setAssociatedObject(request,&kNSURLProtocolRequestPropertiesKey,props,OBJC_ASSOCIATION_RETAIN);
+    }
+    if(value!=nil)
+     [props setObject:value forKey:key];
+    else
+     [props removeObjectForKey:key];
+   }
 }
 
 +(BOOL)canInitWithRequest:(NSURLRequest *)request {
-   NSUnimplementedMethod();
-   return 0;
+   return NO;
 }
 
 +(NSURLRequest *)canonicalRequestForRequest:(NSURLRequest *)request {
-   NSUnimplementedMethod();
-   return 0;
+   return request;
 }
 
 +(BOOL)requestIsCacheEquivalent:(NSURLRequest *)request toRequest:(NSURLRequest *)other {
-   NSUnimplementedMethod();
-   return 0;
+   if(request==other)
+    return YES;
+   if(request==nil || other==nil)
+    return NO;
+   NSURL *u1=[request URL];
+   NSURL *u2=[other URL];
+   if(u1==u2)
+    return YES;
+   return [u1 isEqual:u2];
 }
 
 -initWithRequest:(NSURLRequest *)request cachedResponse:(NSCachedURLResponse *)response client:(id <NSURLProtocolClient>)client {
@@ -104,11 +155,11 @@ static NSMutableArray *_registeredClasses=nil;
 }
 
 -(void)startLoading {
-   NSUnimplementedMethod();
+   NSInvalidAbstractInvocation();
 }
 
 -(void)stopLoading {
-   NSUnimplementedMethod();
+   NSInvalidAbstractInvocation();
 }
 
 @end

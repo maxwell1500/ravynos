@@ -91,8 +91,14 @@ static NSURL *LSSafeNSURLFromCFURL(CFURLRef cfurl)
 #import <launch.h>
 #import <stdlib.h>
 #import <limits.h>
+#include <errno.h>
+#include <fcntl.h>
+#include <pthread.h>
+#include <signal.h>
+#include <sys/wait.h>
 
 #import <WindowServer/message.h>
+#import <WindowServer/rpc.h>
 #include <mach/mach.h>
 #include <servers/bootstrap.h>
 
@@ -236,33 +242,57 @@ static void _LSRegisterBundle(NSString *path)
         NSMutableArray *utis = [NSMutableArray array];
         NSArray *declared = [docType objectForKey:@"LSItemContentTypes"];
         NSArray *extensions = [docType objectForKey:@"CFBundleTypeExtensions"];
+        NSArray *mimeTypes = [docType objectForKey:@"CFBundleTypeMIMETypes"];
         unsigned j;
 
-        if(declared != nil)
-            [utis addObjectsFromArray:declared];
+        if([declared isKindOfClass:[NSArray class]]) {
+            for(id item in declared) {
+                if([item isKindOfClass:[NSString class]] && [item length] > 0 && ![utis containsObject:item])
+                    [utis addObject:item];
+            }
+        }
 
-        /* The legacy key: an extension is turned into its uniform type. */
-        for(j = 0; extensions != nil && j < [extensions count]; j++) {
+        /* The legacy keys: extensions and MIME types are turned into uniform types. */
+        for(j = 0; [extensions isKindOfClass:[NSArray class]] && j < [extensions count]; j++) {
             NSString *ext = [extensions objectAtIndex:j];
+            if(![ext isKindOfClass:[NSString class]] || [ext length] == 0 || [ext isEqualToString:@"*"])
+                continue;
             CFStringRef uti = UTTypeCreatePreferredIdentifierForTag(kUTTagClassFilenameExtension,
                                                                    (__bridge CFStringRef)ext, NULL);
             if(uti != NULL) {
                 NSString *s = (__bridge_transfer NSString *)uti;
-                if(![utis containsObject:s])
+                if([s length] > 0 && ![utis containsObject:s])
+                    [utis addObject:s];
+            }
+        }
+
+        for(j = 0; [mimeTypes isKindOfClass:[NSArray class]] && j < [mimeTypes count]; j++) {
+            NSString *mime = [mimeTypes objectAtIndex:j];
+            if(![mime isKindOfClass:[NSString class]] || [mime length] == 0 ||
+               [mime isEqualToString:@"*"] || [mime isEqualToString:@"*/*"])
+                continue;
+            CFStringRef uti = UTTypeCreatePreferredIdentifierForTag(kUTTagClassMIMEType,
+                                                                   (__bridge CFStringRef)mime, NULL);
+            if(uti != NULL) {
+                NSString *s = (__bridge_transfer NSString *)uti;
+                if([s length] > 0 && ![utis containsObject:s])
                     [utis addObject:s];
             }
         }
 
         for(j = 0; j < [utis count]; j++) {
             NSString *uti = [utis objectAtIndex:j];
+            const char *utiUtf8 = [uti UTF8String];
+            const char *appUtf8 = [[appURL absoluteString] UTF8String];
+            if(utiUtf8 == NULL || appUtf8 == NULL)
+                continue;
             sqlite3_stmt *stmt = NULL;
             if(sqlite3_prepare_v2(pDB,
                     "INSERT OR IGNORE INTO typemap (uti, application, rank) VALUES (?1,?2,?3)",
                     -1, &stmt, NULL) != SQLITE_OK)
                 continue;
-            sqlite3_bind_text(stmt, 1, [uti UTF8String], [uti length], SQLITE_STATIC);
-            sqlite3_bind_text(stmt, 2, [[appURL absoluteString] UTF8String],
-                              [[appURL absoluteString] length], SQLITE_STATIC);
+            sqlite3_bind_text(stmt, 1, utiUtf8, (int)strlen(utiUtf8), SQLITE_TRANSIENT);
+            sqlite3_bind_text(stmt, 2, appUtf8, (int)strlen(appUtf8), SQLITE_TRANSIENT);
             sqlite3_bind_int(stmt, 3, 100);
             sqlite3_step(stmt);
             sqlite3_finalize(stmt);
@@ -298,10 +328,9 @@ static BOOL _LSEnsureDatabasePopulated(void)
             sqlite3_finalize(stmt);
         }
     }
-    if(count > 0) {
-        sqlite3_close(pDB);
+    sqlite3_close(pDB);
+    if(count > 0)
         return YES;
-    }
 
     for(i = 0; i < [searchDirs count]; i++) {
         NSString *dir = [searchDirs objectAtIndex:i];
@@ -323,7 +352,6 @@ static BOOL _LSEnsureDatabasePopulated(void)
         }
     }
 
-    sqlite3_close(pDB);
     return YES;
 }
 
@@ -354,13 +382,42 @@ static NSString *_LSSQLResourcePath(NSString *base)
     return nil;
 }
 
+static pthread_mutex_t gLSDbInitLock;
+static pthread_once_t gLSDbInitLockOnce = PTHREAD_ONCE_INIT;
+static BOOL gLSDbSchemaReady = NO;
+static BOOL gLSDbInitialized = NO;
+
+static void _LSInitDbMutex(void)
+{
+    pthread_mutexattr_t attr;
+    pthread_mutexattr_init(&attr);
+    pthread_mutexattr_settype(&attr, PTHREAD_MUTEX_RECURSIVE);
+    pthread_mutex_init(&gLSDbInitLock, &attr);
+    pthread_mutexattr_destroy(&attr);
+}
+
 static BOOL _LSInitializeDatabase()
 {
+    pthread_once(&gLSDbInitLockOnce, _LSInitDbMutex);
+    pthread_mutex_lock(&gLSDbInitLock);
+    if(gLSDbInitialized && [[NSFileManager defaultManager] fileExistsAtPath:[LaunchServices database]]) {
+        pthread_mutex_unlock(&gLSDbInitLock);
+        return YES;
+    }
+    if(gLSDbSchemaReady && [[NSFileManager defaultManager] fileExistsAtPath:[LaunchServices database]]) {
+        pthread_mutex_unlock(&gLSDbInitLock);
+        return YES;
+    }
+
     NSFileManager *fm = [NSFileManager defaultManager];
     if([fm fileExistsAtPath:[LaunchServices database]]) {
         BOOL ok = _LSCheckAndUpdateSchema();
-        if(ok)
+        if(ok) {
+            gLSDbSchemaReady = YES;
             _LSEnsureDatabasePopulated();
+            gLSDbInitialized = YES;
+        }
+        pthread_mutex_unlock(&gLSDbInitLock);
         return ok;
     }
 
@@ -369,41 +426,58 @@ static BOOL _LSInitializeDatabase()
     sqlite3 *pDB = 0;
     if(sqlite3_open([[LaunchServices database] UTF8String], &pDB) != SQLITE_OK) {
         sqlite3_close(pDB);
-        return false; // FIXME: log error somewhere
+        pthread_mutex_unlock(&gLSDbInitLock);
+        return false;
     }
 
     // Create and populate the DB from our resource file
     NSString *sqlPath = _LSSQLResourcePath(@"InitDB");
     if(sqlPath == nil) {
-    	NSLog(@"ERROR: cannot find InitDB.sql to init launchservices.db");
+        NSLog(@"ERROR: cannot find InitDB.sql to init launchservices.db");
         /* Without the schema every later query fails; report the database as
          * unusable instead of querying tables that do not exist. */
         sqlite3_close(pDB);
+        pthread_mutex_unlock(&gLSDbInitLock);
         return false;
     } else {
         sqlite3_stmt *stmt;
         const char *tail;
         FILE *sql = fopen([sqlPath UTF8String], "r");
-	size_t length;
-	char *line = fgetln(sql, &length);
+        if(sql == NULL) {
+            sqlite3_close(pDB);
+            pthread_mutex_unlock(&gLSDbInitLock);
+            return false;
+        }
+        size_t length;
+        char *line = fgetln(sql, &length);
 
-	while(length > 0) {
-	    if(sqlite3_prepare_v2(pDB, line, length, &stmt, &tail) != SQLITE_OK) {
-	    	sqlite3_close(pDB);
-		fclose(sql);
-		return false;
-	    }
-	    sqlite3_step(stmt);
-	    sqlite3_finalize(stmt);
-	    line = fgetln(sql, &length);
-	}
+        while(length > 0) {
+            if(sqlite3_prepare_v2(pDB, line, (int)length, &stmt, &tail) != SQLITE_OK) {
+                sqlite3_close(pDB);
+                fclose(sql);
+                pthread_mutex_unlock(&gLSDbInitLock);
+                return false;
+            }
+            sqlite3_step(stmt);
+            sqlite3_finalize(stmt);
+            line = fgetln(sql, &length);
+        }
+        fclose(sql);
     }
     sqlite3_close(pDB);
     /* A fresh database has no application rows yet; scan now so the first
      * lookup in this boot already sees handlers (measured: without this,
      * every boot from a fresh image had an empty registry). */
+    gLSDbSchemaReady = YES;
     _LSEnsureDatabasePopulated();
+    gLSDbInitialized = YES;
+    pthread_mutex_unlock(&gLSDbInitLock);
     return true;
+}
+
+extern "C" BOOL _LSEnsureDBInitialized(void)
+{
+    return _LSInitializeDatabase();
 }
 
 BOOL LSFindRecordInDatabase(const NSURL *appURL, LSAppRecord **appRecord)
@@ -448,15 +522,18 @@ BOOL LSFindRecordInDatabase(const NSURL *appURL, LSAppRecord **appRecord)
  * Order follows the row order the database hands back; good enough for a
  * first default. */
 static BOOL _acceptsThing(NSArray *things, NSString *aThing);
-static NSArray *LSFindAppsForURLScheme(NSString *inScheme) {
+static BOOL _acceptsRole(NSString *role, LSRolesMask rolesMask);
+static NSArray *LSFindAppsForURLSchemeWithRole(NSString *inScheme, LSRolesMask inRoleMask, NSMutableArray *outBundleIDs) {
     NSMutableArray *found = [NSMutableArray array];
+    if(inScheme == nil || [inScheme length] == 0)
+        return found;
     sqlite3 *pDB = 0;
     if(sqlite3_open([[LaunchServices database] UTF8String], &pDB) != SQLITE_OK) {
         sqlite3_close(pDB);
         return found;
     }
     sqlite3_stmt *stmt = NULL;
-    if(sqlite3_prepare_v2(pDB, "SELECT apprecord FROM applications", -1, &stmt, NULL) != SQLITE_OK) {
+    if(sqlite3_prepare_v2(pDB, "SELECT apprecord, bundleid FROM applications", -1, &stmt, NULL) != SQLITE_OK) {
         sqlite3_close(pDB);
         return found;
     }
@@ -466,9 +543,28 @@ static NSArray *LSFindAppsForURLScheme(NSString *inScheme) {
             length:sqlite3_column_bytes(stmt, 0)];
         LSAppRecord *rec = [NSKeyedUnarchiver unarchiveObjectWithData:blob];
         if(rec == nil) continue;
+        const unsigned char *bidRaw = sqlite3_column_text(stmt, 1);
+        NSString *bid = (bidRaw && bidRaw[0]) ? [NSString stringWithUTF8String:(const char *)bidRaw] : nil;
         for(NSDictionary *type in [rec URLSchemes]) {
+            if(![type isKindOfClass:[NSDictionary class]])
+                continue;
+            if(!_acceptsRole([type objectForKey:(__bridge NSString *)kCFBundleTypeRoleKey], inRoleMask))
+                continue;
             if(_acceptsThing([type objectForKey:(__bridge NSString *)kCFBundleURLSchemesKey], inScheme)) {
-                [found addObject:[rec URL]];
+                NSURL *u = [rec URL];
+                if(u != nil && ![found containsObject:u])
+                    [found addObject:u];
+                if(outBundleIDs != nil) {
+                    NSString *resolvedBid = bid;
+                    if((resolvedBid == nil || [resolvedBid length] == 0) && u != nil) {
+                        NSBundle *b = [NSBundle bundleWithPath:[u path]];
+                        resolvedBid = [b bundleIdentifier];
+                    }
+                    if((resolvedBid == nil || [resolvedBid length] == 0) && [rec name] != nil)
+                        resolvedBid = [rec name];
+                    if(resolvedBid != nil && [resolvedBid length] > 0 && ![outBundleIDs containsObject:resolvedBid])
+                        [outBundleIDs addObject:resolvedBid];
+                }
                 break;
             }
         }
@@ -533,7 +629,8 @@ OSStatus LSFindAppsForUTI(NSString *uti, NSMutableArray **outAppURLs)
         return kLSServerCommunicationErr;
     }
 
-    if(sqlite3_bind_text(stmt, 1, [uti UTF8String], [uti length], SQLITE_STATIC) != SQLITE_OK) {
+    const char *utiUtf8 = [uti UTF8String];
+    if(utiUtf8 == NULL || sqlite3_bind_text(stmt, 1, utiUtf8, (int)strlen(utiUtf8), SQLITE_TRANSIENT) != SQLITE_OK) {
         sqlite3_finalize(stmt);
         sqlite3_close(pDB);
         return kLSServerCommunicationErr;
@@ -542,17 +639,23 @@ OSStatus LSFindAppsForUTI(NSString *uti, NSMutableArray **outAppURLs)
     int rc = sqlite3_step(stmt);
     if(rc != SQLITE_ROW) {
         sqlite3_finalize(stmt);
+        sqlite3_close(pDB);
         return kLSApplicationNotFoundErr;
     }
 
     for(; rc == SQLITE_ROW; rc = sqlite3_step(stmt)) {
-        NSString *url = [NSString stringWithCString:(const char *)sqlite3_column_text(stmt, 0)];
-        [*outAppURLs addObject:[NSURL URLWithString:url]];
+        const unsigned char *col = sqlite3_column_text(stmt, 0);
+        if(col == NULL)
+            continue;
+        NSString *url = [NSString stringWithUTF8String:(const char *)col];
+        NSURL *u = url ? [NSURL URLWithString:url] : nil;
+        if(u != nil && ![*outAppURLs containsObject:u])
+            [*outAppURLs addObject:u];
     }
 
     sqlite3_finalize(stmt);
     sqlite3_close(pDB);
-    return 0;
+    return [*outAppURLs count] > 0 ? 0 : kLSApplicationNotFoundErr;
 }
 
 static BOOL _LSAddRecordToDatabase(const LSAppRecord *appRecord, BOOL isUpdate) {
@@ -633,29 +736,62 @@ static BOOL _LSAddRecordToDatabase(const LSAppRecord *appRecord, BOOL isUpdate) 
 	else if([nsrank isEqualToString:@"Owner"])
 	    rank = kLSRankOwner;
 
-	NSMutableArray *things = [docType objectForKey:(__bridge NSString *)kLSItemContentTypesKey];
-	if([things count] == 0) {
-	    // do the old keys exist?
-	    NSArray *extensions = [docType objectForKey:(__bridge NSString *)kCFBundleTypeExtensionsKey];
-	    for(int x = 0; x < [extensions count]; ++x) {
-		CFStringRef uti = UTTypeCreatePreferredIdentifierForTag(kUTTagClassFilenameExtension,
-		    (__bridge CFStringRef)[extensions objectAtIndex:x], NULL);
-		if(uti)
-		    [things addObject:(__bridge_transfer id)uti];
+	NSMutableArray *things = [NSMutableArray array];
+	NSArray *declared = [docType objectForKey:(__bridge NSString *)kLSItemContentTypesKey];
+	if([declared isKindOfClass:[NSArray class]]) {
+	    for(id item in declared) {
+		if([item isKindOfClass:[NSString class]] && [item length] > 0 && ![things containsObject:item])
+		    [things addObject:item];
 	    }
-	    // FIXME: also check for MIME Types key
 	}
 
-	for(int x = 0; x < [things count]; ++x) {
+	NSArray *extensions = [docType objectForKey:(__bridge NSString *)kCFBundleTypeExtensionsKey];
+	if([extensions isKindOfClass:[NSArray class]]) {
+	    for(int x = 0; x < (int)[extensions count]; ++x) {
+		NSString *ext = [extensions objectAtIndex:x];
+		if(![ext isKindOfClass:[NSString class]] || [ext length] == 0 || [ext isEqualToString:@"*"])
+		    continue;
+		CFStringRef uti = UTTypeCreatePreferredIdentifierForTag(kUTTagClassFilenameExtension,
+		    (__bridge CFStringRef)ext, NULL);
+		if(uti) {
+		    NSString *s = (__bridge_transfer NSString *)uti;
+		    if([s length] > 0 && ![things containsObject:s])
+			[things addObject:s];
+		}
+	    }
+	}
+
+	NSArray *mimeTypes = [docType objectForKey:@"CFBundleTypeMIMETypes"];
+	if([mimeTypes isKindOfClass:[NSArray class]]) {
+	    for(int x = 0; x < (int)[mimeTypes count]; ++x) {
+		NSString *mime = [mimeTypes objectAtIndex:x];
+		if(![mime isKindOfClass:[NSString class]] || [mime length] == 0 ||
+		   [mime isEqualToString:@"*"] || [mime isEqualToString:@"*/*"])
+		    continue;
+		CFStringRef uti = UTTypeCreatePreferredIdentifierForTag(kUTTagClassMIMEType,
+		    (__bridge CFStringRef)mime, NULL);
+		if(uti) {
+		    NSString *s = (__bridge_transfer NSString *)uti;
+		    if([s length] > 0 && ![things containsObject:s])
+			[things addObject:s];
+		}
+	    }
+	}
+
+	for(int x = 0; x < (int)[things count]; ++x) {
+	    NSString *uti = [things objectAtIndex:x];
+	    const char *utiUtf8 = [uti UTF8String];
+	    const char *appUtf8 = [[[appRecord URL] absoluteString] UTF8String];
+	    if(utiUtf8 == NULL || appUtf8 == NULL)
+		continue;
+
 	    if(sqlite3_prepare_v2(pDB, query, length, &stmt, &tail) != SQLITE_OK) {
 		sqlite3_close(pDB);
 		return false;
 	    }
 
-	    NSString *uti = [things objectAtIndex:x];
-	
-	    if(sqlite3_bind_text(stmt, 1, [uti UTF8String], [uti length], SQLITE_STATIC) != SQLITE_OK
-		|| sqlite3_bind_text(stmt, 2, [[[appRecord URL] absoluteString] UTF8String], [[[appRecord URL] absoluteString] length], SQLITE_STATIC) != SQLITE_OK
+	    if(sqlite3_bind_text(stmt, 1, utiUtf8, (int)strlen(utiUtf8), SQLITE_TRANSIENT) != SQLITE_OK
+		|| sqlite3_bind_text(stmt, 2, appUtf8, (int)strlen(appUtf8), SQLITE_TRANSIENT) != SQLITE_OK
 		|| sqlite3_bind_int(stmt, 3, rank) != SQLITE_OK)
 	    {
 		sqlite3_finalize(stmt);
@@ -732,116 +868,409 @@ xpc_data_hash(const uint8_t *data, size_t length)
     return (hash);
 }
 
-static void _LSCheckAndHandleLaunchFlags(NSTask *task, LSLaunchFlags launchFlags)
+static pthread_mutex_t gLSChildrenLock = PTHREAD_MUTEX_INITIALIZER;
+static NSMutableArray *gLSChildren = nil;
+static uint64_t gLSLaunchSeq = 0;
+
+static void _LSTrackChildPID(pid_t pid)
+{
+    if(pid <= 0)
+        return;
+    pthread_mutex_lock(&gLSChildrenLock);
+    if(gLSChildren == nil)
+        gLSChildren = [NSMutableArray new];
+    /* Reap any exited direct children so we don't accumulate zombies. */
+    for(NSInteger i = (NSInteger)[gLSChildren count] - 1; i >= 0; i--) {
+        pid_t tracked = (pid_t)[[gLSChildren objectAtIndex:(NSUInteger)i] intValue];
+        int st = 0;
+        pid_t r = waitpid(tracked, &st, WNOHANG);
+        if(r > 0 || (r == -1 && errno == ECHILD))
+            [gLSChildren removeObjectAtIndex:(NSUInteger)i];
+    }
+    NSNumber *num = [NSNumber numberWithInt:(int)pid];
+    if(![gLSChildren containsObject:num])
+        [gLSChildren addObject:num];
+    pthread_mutex_unlock(&gLSChildrenLock);
+}
+
+static void _LSUntrackChildPID(pid_t pid)
+{
+    if(pid <= 0)
+        return;
+    pthread_mutex_lock(&gLSChildrenLock);
+    [gLSChildren removeObject:[NSNumber numberWithInt:(int)pid]];
+    pthread_mutex_unlock(&gLSChildrenLock);
+}
+
+static NSString *_LSArgAsString(id obj)
+{
+    if(obj == nil)
+        return nil;
+    if([obj isKindOfClass:[NSString class]])
+        return (NSString *)obj;
+    if([obj isKindOfClass:[NSURL class]]) {
+        NSURL *u = (NSURL *)obj;
+        return [u isFileURL] ? [u path] : [u absoluteString];
+    }
+    return [obj description];
+}
+
+static mach_port_t _LSWindowServerPort(void)
+{
+    mach_port_t port = MACH_PORT_NULL;
+    if(bootstrap_port == MACH_PORT_NULL)
+        bootstrap_init();
+    if(bootstrap_look_up(bootstrap_port, WINDOWSERVER_SVC_NAME, &port) != KERN_SUCCESS)
+        return MACH_PORT_NULL;
+    return port;
+}
+
+static pid_t _LSFindRunningAppPID(NSString *bundlePath, NSString *bundleID, pid_t *outActivePID)
+{
+    if(outActivePID) *outActivePID = 0;
+    mach_port_t port = _LSWindowServerPort();
+    if(port == MACH_PORT_NULL)
+        return 0;
+
+    mach_port_t replyPort = MACH_PORT_NULL;
+    if(mach_port_allocate(mach_task_self(), MACH_PORT_RIGHT_RECEIVE, &replyPort) != KERN_SUCCESS) {
+        mach_port_deallocate(mach_task_self(), port);
+        return 0;
+    }
+    if(mach_port_insert_right(mach_task_self(), replyPort, replyPort, MACH_MSG_TYPE_MAKE_SEND) != KERN_SUCCESS) {
+        mach_port_deallocate(mach_task_self(), replyPort);
+        mach_port_deallocate(mach_task_self(), port);
+        return 0;
+    }
+
+    PortMessage reqMsg;
+    memset(&reqMsg, 0, sizeof(reqMsg));
+    reqMsg.header.msgh_remote_port = port;
+    reqMsg.header.msgh_local_port = MACH_PORT_NULL;
+    reqMsg.header.msgh_bits = MACH_MSGH_BITS_SET(MACH_MSG_TYPE_COPY_SEND, 0, 0, MACH_MSGH_BITS_COMPLEX);
+    reqMsg.header.msgh_id = MSG_ID_RPC;
+    reqMsg.header.msgh_size = sizeof(reqMsg) - sizeof(mach_msg_trailer_t);
+    reqMsg.msgh_descriptor_count = 1;
+    reqMsg.descriptor.name = replyPort;
+    reqMsg.descriptor.disposition = MACH_MSG_TYPE_COPY_SEND;
+    reqMsg.descriptor.type = MACH_MSG_PORT_DESCRIPTOR;
+    reqMsg.pid = getpid();
+
+    struct wsRPCRunningAppsRequest rpcReq;
+    memset(&rpcReq, 0, sizeof(rpcReq));
+    rpcReq.code = kWSRunningAppsQuery;
+    rpcReq.len = sizeof(rpcReq) - sizeof(struct wsRPCBase);
+    rpcReq.maxApps = WS_MAX_RUNNING_APPS;
+    rpcReq.includeBackground = 1;
+    memcpy(reqMsg.data, &rpcReq, sizeof(rpcReq));
+    reqMsg.len = sizeof(rpcReq);
+
+    pid_t foundPid = 0;
+    if(mach_msg((mach_msg_header_t *)&reqMsg, MACH_SEND_MSG | MACH_SEND_TIMEOUT,
+                sizeof(reqMsg) - sizeof(mach_msg_trailer_t), 0, MACH_PORT_NULL,
+                200, MACH_PORT_NULL) == MACH_MSG_SUCCESS) {
+        ReceiveMessage reply;
+        memset(&reply, 0, sizeof(reply));
+        if(mach_msg((mach_msg_header_t *)&reply, MACH_RCV_MSG | MACH_RCV_TIMEOUT,
+                    0, sizeof(reply), replyPort, 200, MACH_PORT_NULL) == MACH_MSG_SUCCESS) {
+            if(reply.len >= sizeof(struct wsRPCRunningAppsReplyHeader)) {
+                const struct wsRPCRunningAppsReplyHeader *hdr =
+                    (const struct wsRPCRunningAppsReplyHeader *)reply.data;
+                if(outActivePID)
+                    *outActivePID = (pid_t)hdr->activePID;
+                uint32_t count = hdr->count;
+                size_t avail = (reply.len - sizeof(*hdr)) / sizeof(struct wsRPCRunningAppInfo);
+                if(count > avail)
+                    count = (uint32_t)avail;
+                const struct wsRPCRunningAppInfo *entries =
+                    (const struct wsRPCRunningAppInfo *)(reply.data + sizeof(*hdr));
+                for(uint32_t i = 0; i < count; i++) {
+                    if(entries[i].pid <= 0)
+                        continue;
+                    if(bundleID != nil && entries[i].bundleID[0] != '\0' &&
+                       strcmp(entries[i].bundleID, [bundleID UTF8String]) == 0) {
+                        foundPid = (pid_t)entries[i].pid;
+                        break;
+                    }
+                    if(bundlePath != nil && entries[i].path[0] != '\0' &&
+                       strcmp(entries[i].path, [bundlePath UTF8String]) == 0) {
+                        foundPid = (pid_t)entries[i].pid;
+                        break;
+                    }
+                }
+            }
+        }
+    }
+
+    mach_port_deallocate(mach_task_self(), replyPort);
+    mach_port_deallocate(mach_task_self(), port);
+    return foundPid;
+}
+
+static void _LSActivateAppPID(pid_t pid)
+{
+    if(pid <= 0)
+        return;
+    mach_port_t port = _LSWindowServerPort();
+    if(port == MACH_PORT_NULL)
+        return;
+
+    PortMessage msg;
+    memset(&msg, 0, sizeof(msg));
+    msg.header.msgh_remote_port = port;
+    msg.header.msgh_bits = MACH_MSGH_BITS_SET(MACH_MSG_TYPE_COPY_SEND, 0, 0, 0);
+    msg.header.msgh_id = MSG_ID_RPC;
+    msg.header.msgh_size = sizeof(msg) - sizeof(mach_msg_trailer_t);
+    msg.pid = getpid();
+
+    struct wsRPCSimple rpc;
+    memset(&rpc, 0, sizeof(rpc));
+    rpc.base.code = kWSApplicationActivate;
+    rpc.base.len = sizeof(rpc) - sizeof(struct wsRPCBase);
+    rpc.val1 = (uint32_t)pid;
+    memcpy(msg.data, &rpc, sizeof(rpc));
+    msg.len = sizeof(rpc);
+
+    mach_msg((mach_msg_header_t *)&msg, MACH_SEND_MSG | MACH_SEND_TIMEOUT,
+             sizeof(msg) - sizeof(mach_msg_trailer_t), 0, MACH_PORT_NULL,
+             200, MACH_PORT_NULL);
+    mach_port_deallocate(mach_task_self(), port);
+}
+
+static void _LSHideAppPID(pid_t pid)
+{
+    if(pid <= 0)
+        return;
+    mach_port_t port = _LSWindowServerPort();
+    if(port == MACH_PORT_NULL)
+        return;
+
+    Message msg;
+    memset(&msg, 0, sizeof(msg));
+    msg.header.msgh_remote_port = port;
+    msg.header.msgh_bits = MACH_MSGH_BITS_SET(MACH_MSG_TYPE_COPY_SEND, 0, 0, 0);
+    msg.header.msgh_id = MSG_ID_INLINE;
+    msg.header.msgh_size = sizeof(msg) - sizeof(mach_msg_trailer_t);
+    msg.code = CODE_APP_HIDE;
+    msg.pid = pid;
+    strncpy(msg.bundleID, "com.ravynos.launchservices", sizeof(msg.bundleID) - 1);
+    memcpy(msg.data, &pid, sizeof(pid));
+    msg.len = sizeof(pid);
+
+    mach_msg((mach_msg_header_t *)&msg, MACH_SEND_MSG | MACH_SEND_TIMEOUT,
+             sizeof(msg) - sizeof(mach_msg_trailer_t), 0, MACH_PORT_NULL,
+             200, MACH_PORT_NULL);
+    mach_port_deallocate(mach_task_self(), port);
+}
+
+static pid_t _LSQueryLaunchdJobPID(const char *label)
+{
+    if(label == NULL || label[0] == '\0')
+        return 0;
+    launch_data_t req = launch_data_alloc(LAUNCH_DATA_DICTIONARY);
+    launch_data_dict_insert(req, launch_data_new_string(label), LAUNCH_KEY_GETJOB);
+    launch_data_t resp = launch_msg(req);
+    launch_data_free(req);
+    if(resp == NULL)
+        return 0;
+
+    pid_t pid = 0;
+    if(launch_data_get_type(resp) == LAUNCH_DATA_DICTIONARY) {
+        launch_data_t pidData = launch_data_dict_lookup(resp, LAUNCH_JOBKEY_PID);
+        if(pidData != NULL && launch_data_get_type(pidData) == LAUNCH_DATA_INTEGER)
+            pid = (pid_t)launch_data_get_integer(pidData);
+    }
+    launch_data_free(resp);
+    return pid;
+}
+
+static OSStatus _LSCheckAndHandleLaunchFlags(NSTask *task, LSLaunchFlags launchFlags, pid_t *outPid)
 {
     int _launchd = 0;
     int err = 0;
     size_t hash = 0;
+    pid_t childPid = 0;
+    pid_t prevActivePID = 0;
 
-    // Can I play with madness?
+    if(outPid) *outPid = 0;
+
     if(getenv("__LAUNCHD_FD") != NULL)
-        _launchd = strtoul(getenv("__LAUNCHD_FD"), NULL, 10);
+        _launchd = (int)strtoul(getenv("__LAUNCHD_FD"), NULL, 10);
 
     BOOL directLaunch = NO;   /* set when launchd is unreachable */
 
-    if(launchFlags & kLSLaunchNewInstance) {
-        // FIXME: launch new instance of app
-    }
-    if(launchFlags & kLSLaunchDontSwitch) {
-        // FIXME: send a 'do not activate' request
-    }
+    if(launchFlags & kLSLaunchDontSwitch)
+        _LSFindRunningAppPID(nil, nil, &prevActivePID);
 
-    // we may have already dup()'d other descriptors to 0,1,2 in `open`.
+    /* Ensure task arguments are NSStrings before passing to NSTask or launchd. */
+    NSMutableArray *stringArgs = [NSMutableArray array];
+    for(id rawArg in [task arguments]) {
+        NSString *s = _LSArgAsString(rawArg);
+        if(s != nil)
+            [stringArgs addObject:s];
+    }
+    [task setArguments:stringArgs];
+
+    /* Propagate launch-flag hints into child environment. */
+    NSMutableDictionary *childEnv = [NSMutableDictionary dictionary];
+    if([task environment] != nil)
+        [childEnv addEntriesFromDictionary:[task environment]];
+    if(launchFlags & kLSLaunchNewInstance)
+        [childEnv setObject:@"1" forKey:@"RAVYN_LS_NEW_INSTANCE"];
+    if(launchFlags & kLSLaunchDontSwitch)
+        [childEnv setObject:@"1" forKey:@"RAVYN_LS_DONT_SWITCH"];
+    if(launchFlags & kLSLaunchAndHide)
+        [childEnv setObject:@"1" forKey:@"RAVYN_LS_HIDE_ON_LAUNCH"];
+    if(launchFlags & kLSLaunchAndHideOthers)
+        [childEnv setObject:@"1" forKey:@"RAVYN_LS_HIDE_OTHERS"];
+    [task setEnvironment:childEnv];
+
+    char *launchdLabel = NULL;
     if(_launchd) {
         launch_data_t job = launch_data_alloc(LAUNCH_DATA_DICTIONARY);
         launch_data_t args = launch_data_alloc(LAUNCH_DATA_ARRAY);
 
-        // FIXME: handle IO redirection
-
         const char *p = [[task launchPath] UTF8String];
+        if(p == NULL) {
+            launch_data_free(args);
+            launch_data_free(job);
+            return kLSDataErr;
+        }
         launch_data_t s = launch_data_new_string(p);
         launch_data_array_set_index(args, s, 0);
-        hash = xpc_data_hash((const uint8_t *)p, [[task launchPath] length]);
+        hash = xpc_data_hash((const uint8_t *)p, strlen(p));
         NSArray *ta = [task arguments];
-        if([ta count]) {
-            for(int x = 0; x < [ta count]; ++x) {
-                p = [[[ta objectAtIndex:x] absoluteString] UTF8String];
-                launch_data_t s = launch_data_new_string(p);
-                launch_data_array_set_index(args, s, 1+x);
-                hash += xpc_data_hash((const uint8_t *)p, [[[ta objectAtIndex:x] absoluteString] length]);
-            }
+        for(NSUInteger x = 0; x < [ta count]; ++x) {
+            const char *argStr = [[ta objectAtIndex:x] UTF8String];
+            if(argStr == NULL)
+                continue;
+            launch_data_t sa = launch_data_new_string(argStr);
+            launch_data_array_set_index(args, sa, 1 + x);
+            hash += xpc_data_hash((const uint8_t *)argStr, strlen(argStr));
         }
         launch_data_dict_insert(job, args, LAUNCH_JOBKEY_PROGRAMARGUMENTS);
         launch_data_dict_insert(job, launch_data_new_bool(true), LAUNCH_JOBKEY_RUNATLOAD);
 
         NSDictionary *env = [task environment];
-        NSArray *keys = [env allKeys];
-        NSArray *vals = [env allValues];
         BOOL hasXDGRuntime = NO;
         launch_data_t envDict = launch_data_alloc(LAUNCH_DATA_DICTIONARY);
-        for(int i = 0; i < [keys count]; ++i) {
-            if([[keys objectAtIndex:i] isEqualToString:@"XDG_RUNTIME_DIR"])
+        for(NSString *k in env) {
+            NSString *v = [env objectForKey:k];
+            if(![k isKindOfClass:[NSString class]] || ![v isKindOfClass:[NSString class]])
+                continue;
+            if([k isEqualToString:@"XDG_RUNTIME_DIR"])
                 hasXDGRuntime = YES;
-            launch_data_dict_insert(envDict,
-                launch_data_new_string([[vals objectAtIndex:i] UTF8String]),
-                [[keys objectAtIndex:i] UTF8String]);
-	}
+            const char *ks = [k UTF8String];
+            const char *vs = [v UTF8String];
+            if(ks && vs)
+                launch_data_dict_insert(envDict, launch_data_new_string(vs), ks);
+        }
         if(!hasXDGRuntime) {
-            char *xdgdir;
+            char *xdgdir = NULL;
             asprintf(&xdgdir, "/tmp/runtime.%d", getuid());
-            launch_data_dict_insert(envDict, launch_data_new_string("XDG_RUNTIME_DIR"), xdgdir);
-            free(xdgdir);
+            if(xdgdir != NULL) {
+                launch_data_dict_insert(envDict, launch_data_new_string(xdgdir), "XDG_RUNTIME_DIR");
+                free(xdgdir);
+            }
         }
         launch_data_dict_insert(job, envDict, LAUNCH_JOBKEY_ENVIRONMENTVARIABLES);
 
-        char *label = 0;
-        asprintf(&label, "task.%lx.%s", hash, [[[task launchPath] lastPathComponent] UTF8String]);
-        launch_data_dict_insert(job, launch_data_new_string(label), LAUNCH_JOBKEY_LABEL);
+        pthread_mutex_lock(&gLSChildrenLock);
+        uint64_t seq = ++gLSLaunchSeq;
+        pthread_mutex_unlock(&gLSChildrenLock);
+
+        if(launchFlags & kLSLaunchNewInstance) {
+            asprintf(&launchdLabel, "task.%lx.%d.%llu.%s", hash, (int)getpid(),
+                     (unsigned long long)seq, [[[task launchPath] lastPathComponent] UTF8String]);
+        } else {
+            asprintf(&launchdLabel, "task.%lx.%s", hash, [[[task launchPath] lastPathComponent] UTF8String]);
+        }
+        launch_data_dict_insert(job, launch_data_new_string(launchdLabel), LAUNCH_JOBKEY_LABEL);
 
         launch_data_t request = launch_data_alloc(LAUNCH_DATA_DICTIONARY);
         launch_data_dict_insert(request, job, LAUNCH_KEY_SUBMITJOB);
         launch_data_t response = launch_msg(request);
-
         launch_data_free(request);
-        /* launch_msg can answer NULL (measured: Downloads.app inherits
-         * __LAUNCHD_FD from its parent, takes this path, and the dead
-         * launchd socket made launch_msg return NULL; the unguarded
-         * launch_data_get_errno then faulted at NULL+8, corpse pid 198,
-         * subcode 11).  Treat a NULL answer as "launchd unreachable" and
-         * fall through to the plain exec below instead. */
+
+        /* launch_msg can answer NULL (dead launchd socket); treat as unreachable
+         * and fall through to direct exec below. */
         if(response == NULL) {
             err = ENOTCONN;
             directLaunch = YES;
         } else {
             err = launch_data_get_errno(response);
-
-            switch(err) {
-                case EEXIST:	/* identical job exists - start it */
-                    request = launch_data_alloc(LAUNCH_DATA_DICTIONARY);
-                    launch_data_dict_insert(request, launch_data_new_string(label),
-                        LAUNCH_KEY_STARTJOB);
-                    launch_msg(request);
-                    launch_data_free(request);
-                    break;
-                default: break;
-            }
             launch_data_free(response);
+
+            if(err == EEXIST) {
+                if(launchFlags & kLSLaunchNewInstance) {
+                    directLaunch = YES;
+                } else {
+                    request = launch_data_alloc(LAUNCH_DATA_DICTIONARY);
+                    launch_data_dict_insert(request, launch_data_new_string(launchdLabel),
+                        LAUNCH_KEY_STARTJOB);
+                    launch_data_t startResp = launch_msg(request);
+                    launch_data_free(request);
+                    if(startResp != NULL) {
+                        err = launch_data_get_errno(startResp);
+                        launch_data_free(startResp);
+                    }
+                }
+            } else if(err != 0) {
+                directLaunch = YES;
+            }
+
+            if(!directLaunch && (err == 0 || err == EEXIST)) {
+                childPid = _LSQueryLaunchdJobPID(launchdLabel);
+                if(childPid > 0)
+                    _LSTrackChildPID(childPid);
+            }
         }
-        free(label);
     }
+
     if(!_launchd || directLaunch) {
         [task setStandardInput:[[NSFileHandle alloc] initWithFileDescriptor:0]];
         [task setStandardOutput:[[NSFileHandle alloc] initWithFileDescriptor:1]];
         [task setStandardError:[[NSFileHandle alloc] initWithFileDescriptor:2]];
-        [task launch];
+        @try {
+            [task launch];
+        } @catch (NSException *ex) {
+            free(launchdLabel);
+            if(errno == EACCES || errno == EPERM)
+                return kLSNoLaunchPermissionErr;
+            return kLSNoExecutableErr;
+        }
+        childPid = [task processIdentifier];
+        _LSTrackChildPID(childPid);
     }
 
-    if(launchFlags & kLSLaunchAndHide) {
-        // FIXME: send a 'hide' request
+    if(outPid) *outPid = childPid;
+
+    if((launchFlags & kLSLaunchAndHide) && childPid > 0)
+        _LSHideAppPID(childPid);
+
+    if((launchFlags & kLSLaunchDontSwitch) && prevActivePID > 0 && prevActivePID != childPid)
+        _LSActivateAppPID(prevActivePID);
+
+    if(launchFlags & kLSLaunchAndWaitForExit) {
+        if(!_launchd || directLaunch) {
+            [task waitUntilExit];
+            _LSUntrackChildPID(childPid);
+        } else {
+            /* Poll launchd job until its PID exits (or job disappears). */
+            for(int attempt = 0; attempt < 3000; attempt++) {
+                pid_t curPid = _LSQueryLaunchdJobPID(launchdLabel);
+                if(curPid <= 0)
+                    break;
+                if(kill(curPid, 0) != 0 && errno == ESRCH)
+                    break;
+                usleep(20000);
+            }
+            _LSUntrackChildPID(childPid);
+        }
     }
 
-    if(launchFlags & kLSLaunchAndWaitForExit)
-        [task waitUntilExit]; // FIXME: handle this for launchd tasks too
+    free(launchdLabel);
+    return 0;
 }
 
 // Some apps can't handle a local file URL with 'localhost', so remove it
@@ -920,9 +1349,13 @@ static BOOL _LSOpenDocumentsWithWindowServer(NSString *bundlePath, NSArray *item
 
 static OSStatus _LSOpenAllWithSpecifiedApp(const LSLaunchURLSpec *inLaunchSpec, CFURLRef _Nullable *outLaunchedURL)
 {
-    const NSURL *appURL = (__bridge NSURL *)inLaunchSpec->appURL;
-    if([appURL isFileURL] == NO)
+    if(inLaunchSpec == NULL || inLaunchSpec->appURL == NULL)
         return kLSDataErr;
+
+    NSURL *appURL = LSSafeNSURLFromCFURL(inLaunchSpec->appURL);
+    if(appURL == nil || [appURL isFileURL] == NO)
+        return kLSDataErr;
+
     /* inLaunchSpec->itemURLs is a CFArrayRef that may be a raw CF object;
      * messaging it as NSArray crashes (measured: -objectEnumerator/-count
      * return garbage that dies in retain). Copy the elements into a real
@@ -932,133 +1365,165 @@ static OSStatus _LSOpenAllWithSpecifiedApp(const LSLaunchURLSpec *inLaunchSpec, 
     if(cfItems != NULL) {
         CFIndex cfCount = CFArrayGetCount(cfItems);
         for(CFIndex cfIdx = 0; cfIdx < cfCount; cfIdx++) {
-            /* [LSNIL] A NULL element here crashed Downloads.app at startup
-             * (measured: -[NSMutableArray_concrete addObject:] nil object,
-             * corpse pid 201, wm suite section 10).  macOS would never
-             * hand such an array to a consumer; skip the NULL and say so,
-             * because the producer of the NULL is still unidentified. */
-            CFURLRef item = (CFURLRef)CFArrayGetValueAtIndex(cfItems, cfIdx);
-            if(item == NULL) {
+            CFURLRef itemRef = (CFURLRef)CFArrayGetValueAtIndex(cfItems, cfIdx);
+            if(itemRef == NULL) {
                 fprintf(stdout, "[LSNIL] itemURLs[%ld] of %ld is NULL "
                         "(app=%s)\n", (long)cfIdx, (long)cfCount,
                         [appURL.path fileSystemRepresentation] ?: "?");
                 continue;
             }
-            [realItems addObject:(__bridge id)item];
+            NSURL *safeItem = LSSafeNSURLFromCFURL(itemRef);
+            if(safeItem != nil)
+                [realItems addObject:safeItem];
         }
     }
-    // Launch app and pass all itemURLs to it
-    // FIXME: use GURL or odoc events instead of passing on cmd line
+
     NSFileManager *fm = [NSFileManager defaultManager];
     NSString *appPath = [appURL path];
-    BOOL isDir;
-    BOOL exists = [fm fileExistsAtPath:appPath isDirectory:&isDir];
+    if(appPath == nil || [appPath length] == 0)
+        return kLSDataErr;
 
+    BOOL isDir = NO;
+    BOOL exists = [fm fileExistsAtPath:appPath isDirectory:&isDir];
     if(exists == NO)
-        return kLSNoExecutableErr;
+        return kLSApplicationNotFoundErr;
+
+    LSLaunchFlags flags = inLaunchSpec->launchFlags;
+    OSStatus rc = 0;
 
     if(isDir == YES) {
         NSBundle *app = [NSBundle bundleWithPath:appPath];
-        if([fm isExecutableFileAtPath:[app executablePath]] == NO)
+        NSString *exePath = [app executablePath];
+        if(exePath == nil || ![fm fileExistsAtPath:exePath]) {
+            if([[appPath pathExtension] caseInsensitiveCompare:@"app"] != NSOrderedSame)
+                return kLSNotAnApplicationErr;
             return kLSNoExecutableErr;
+        }
+        if([fm isExecutableFileAtPath:exePath] == NO)
+            return kLSNoLaunchPermissionErr;
 
         if(outLaunchedURL != NULL)
-            *outLaunchedURL = (__bridge_retained CFURLRef)[NSURL fileURLWithPath:[app executablePath]];
+            *outLaunchedURL = (__bridge_retained CFURLRef)[NSURL fileURLWithPath:exePath];
 
-        /* Documents go to an app the WindowServer already knows about.  A
-         * plain launch does not: measured 2026-10-30, the WindowServer
-         * message is sent successfully (mach_msg returns MACH_MSG_SUCCESS)
-         * but never arrives at the server's receive port, so waiting for it
-         * to spawn the app silently launched nothing.  Spawn it here, and
-         * leave the WindowServer routing to the document case. */
-        if([realItems count] > 0 &&
-           _LSOpenDocumentsWithWindowServer(appPath,
-                                            realItems))
-            return 0;
+        NSString *bundleID = [app bundleIdentifier];
+        if(!(flags & kLSLaunchNewInstance) && !(flags & kLSLaunchAndWaitForExit)) {
+            if([realItems count] > 0 && !(flags & kLSLaunchDontSwitch) && !(flags & kLSLaunchAndHide)) {
+                if(_LSOpenDocumentsWithWindowServer(appPath, realItems))
+                    return 0;
+            } else if([realItems count] == 0) {
+                pid_t runningPid = _LSFindRunningAppPID(appPath, bundleID, NULL);
+                if(runningPid > 0) {
+                    if(flags & kLSLaunchAndHide)
+                        _LSHideAppPID(runningPid);
+                    else if(!(flags & kLSLaunchDontSwitch))
+                        _LSActivateAppPID(runningPid);
+                    return 0;
+                }
+            }
+        }
 
         NSMutableArray *args = [NSMutableArray new];
-        if(inLaunchSpec->taskArgs)
-            [args addObjectsFromArray:(__bridge NSArray *)inLaunchSpec->taskArgs];
-        else
-            [args addObjectsFromArray:[[app infoDictionary] objectForKey:@"ProgramArguments"]];
-        [args addObjectsFromArray:_LSCleanFileURLs(realItems)];
+        if(inLaunchSpec->taskArgs) {
+            CFIndex argc = CFArrayGetCount(inLaunchSpec->taskArgs);
+            for(CFIndex idx = 0; idx < argc; idx++) {
+                NSString *s = LSSafeNSStringFromCFString((CFStringRef)CFArrayGetValueAtIndex(inLaunchSpec->taskArgs, idx));
+                if(s != nil)
+                    [args addObject:s];
+            }
+        } else {
+            NSArray *progArgs = [[app infoDictionary] objectForKey:@"ProgramArguments"];
+            if([progArgs isKindOfClass:[NSArray class]])
+                [args addObjectsFromArray:progArgs];
+        }
+        for(NSURL *item in _LSCleanFileURLs(realItems)) {
+            [args addObject:[item isFileURL] ? [item path] : [item absoluteString]];
+        }
         NSTask *task = [NSTask new];
-        [task setEnvironment:(__bridge NSDictionary *)inLaunchSpec->taskEnv];
+        if(inLaunchSpec->taskEnv)
+            [task setEnvironment:(__bridge NSDictionary *)inLaunchSpec->taskEnv];
         [task setArguments:args];
-        [task setLaunchPath:[app executablePath]];
-        _LSCheckAndHandleLaunchFlags(task, inLaunchSpec->launchFlags);
+        [task setLaunchPath:exePath];
+        rc = _LSCheckAndHandleLaunchFlags(task, flags, NULL);
     } else {
-        // it's not a bundle so just try to exec the file
         if([fm isExecutableFileAtPath:appPath] == NO)
-            return kLSNoExecutableErr;
+            return kLSNoLaunchPermissionErr;
 
         if(outLaunchedURL != NULL)
             *outLaunchedURL = (__bridge_retained CFURLRef)[NSURL fileURLWithPath:appPath];
 
-        // Check if we have any stored arguments in the database
         NSMutableArray *args = [NSMutableArray new];
-        if(inLaunchSpec->taskArgs)
-            [args addObjectsFromArray:(__bridge NSArray *)inLaunchSpec->taskArgs];
-
-        LSAppRecord *appRecord;
-        if(LSFindRecordInDatabase(appURL, &appRecord) == YES) {
-            [args addObjectsFromArray:[appRecord arguments]];
+        if(inLaunchSpec->taskArgs) {
+            CFIndex argc = CFArrayGetCount(inLaunchSpec->taskArgs);
+            for(CFIndex idx = 0; idx < argc; idx++) {
+                NSString *s = LSSafeNSStringFromCFString((CFStringRef)CFArrayGetValueAtIndex(inLaunchSpec->taskArgs, idx));
+                if(s != nil)
+                    [args addObject:s];
+            }
         }
 
-        // Just open the app unless there are itemURLs
-        // Otherwise, launch the app with each one
+        LSAppRecord *appRecord = nil;
+        if(LSFindRecordInDatabase(appURL, &appRecord) == YES && [appRecord arguments] != nil)
+            [args addObjectsFromArray:[appRecord arguments]];
+
         if([realItems count] == 0) {
-            for(int i=0; i<[args count]; ++i) {
-                if([[args objectAtIndex:i] caseInsensitiveCompare:@"%U"] == NSOrderedSame ||
-                    [[args objectAtIndex:i] caseInsensitiveCompare:@"%F"] == NSOrderedSame) {
-                    [args removeObjectAtIndex:i];
+            for(NSInteger i = (NSInteger)[args count] - 1; i >= 0; --i) {
+                NSString *arg = [args objectAtIndex:(NSUInteger)i];
+                if([arg caseInsensitiveCompare:@"%U"] == NSOrderedSame ||
+                   [arg caseInsensitiveCompare:@"%F"] == NSOrderedSame) {
+                    [args removeObjectAtIndex:(NSUInteger)i];
                 }
             }
             NSTask *task = [NSTask new];
-            [task setEnvironment:(__bridge NSDictionary*)inLaunchSpec->taskEnv];
+            if(inLaunchSpec->taskEnv)
+                [task setEnvironment:(__bridge NSDictionary*)inLaunchSpec->taskEnv];
             [task setArguments:args];
             [task setLaunchPath:appPath];
-
-            _LSCheckAndHandleLaunchFlags(task, inLaunchSpec->launchFlags);
-            return 0;
+            return _LSCheckAndHandleLaunchFlags(task, flags, NULL);
         }
 
         NSEnumerator *items = [_LSCleanFileURLs(realItems) objectEnumerator];
-        BOOL found = NO;
-
         while(NSURL *item = [items nextObject]) {
-            NSMutableArray *copyargs = [args copy];
-            for(int i=0; i<[copyargs count]; ++i) {
-                if([[copyargs objectAtIndex:i] caseInsensitiveCompare:@"%U"] == NSOrderedSame) {
+            BOOL found = NO;
+            NSMutableArray *copyargs = [args mutableCopy];
+            for(NSUInteger i = 0; i < [copyargs count]; ++i) {
+                NSString *cur = [copyargs objectAtIndex:i];
+                if([cur caseInsensitiveCompare:@"%U"] == NSOrderedSame) {
                     [copyargs replaceObjectAtIndex:i withObject:[item absoluteString]];
                     found = YES;
-                }
-                if([[copyargs objectAtIndex:i] caseInsensitiveCompare:@"%F"] == NSOrderedSame) {
+                } else if([cur caseInsensitiveCompare:@"%F"] == NSOrderedSame) {
                     [copyargs replaceObjectAtIndex:i withObject:[item path]];
                     found = YES;
                 }
             }
 
             if(found == NO)
-                [copyargs addObject:[item path]];
+                [copyargs addObject:[item isFileURL] ? [item path] : [item absoluteString]];
 
             NSTask *task = [NSTask new];
-            [task setEnvironment:(__bridge NSDictionary *)inLaunchSpec->taskEnv];
+            if(inLaunchSpec->taskEnv)
+                [task setEnvironment:(__bridge NSDictionary *)inLaunchSpec->taskEnv];
             [task setArguments:copyargs];
             [task setLaunchPath:appPath];
 
-            _LSCheckAndHandleLaunchFlags(task, inLaunchSpec->launchFlags);
+            rc = _LSCheckAndHandleLaunchFlags(task, flags, NULL);
+            if(rc != 0)
+                return rc;
         }
     }
-    return 0;
+    return rc;
 }
 
 static BOOL _acceptsThing(NSArray *things, NSString *aThing)
 {
-    NSEnumerator *thingEnumerator = [things objectEnumerator];
-    NSString *currentThing;
-    while(currentThing = [thingEnumerator nextObject]) {
-        if([currentThing isEqualToString:@"*"] || [currentThing isEqualToString:aThing]) {
+    if(![things isKindOfClass:[NSArray class]] || aThing == nil)
+        return NO;
+    for(id obj in things) {
+        if(![obj isKindOfClass:[NSString class]])
+            continue;
+        NSString *currentThing = (NSString *)obj;
+        if([currentThing isEqualToString:@"*"] ||
+           [currentThing isEqualToString:@"*/*"] ||
+           [currentThing caseInsensitiveCompare:aThing] == NSOrderedSame) {
             return YES;
         }
     }
@@ -1067,19 +1532,40 @@ static BOOL _acceptsThing(NSArray *things, NSString *aThing)
 
 static BOOL _acceptsRole(NSString *role, LSRolesMask rolesMask)
 {
-    if([role isEqualToString:@"None"]) return NO;
-    if(rolesMask == kLSRolesAll) return YES;
-    if([role isEqualToString:@"Shell"] && (rolesMask & kLSRolesShell)) return YES;
-    if([role isEqualToString:@"Viewer"] && (rolesMask & kLSRolesViewer)) return YES;
-    if([role isEqualToString:@"Editor"] && (rolesMask & kLSRolesEditor)) return YES;
+    if(rolesMask == 0)
+        return NO;
+
+    NSString *norm = @"editor";
+    if([role isKindOfClass:[NSString class]]) {
+        NSString *trimmed = [[role stringByTrimmingCharactersInSet:
+            [NSCharacterSet whitespaceAndNewlineCharacterSet]] lowercaseString];
+        if([trimmed length] > 0)
+            norm = trimmed;
+    }
+
+    if([norm isEqualToString:@"none"] ||
+       [norm isEqualToString:@"qlgenerator"] ||
+       [norm isEqualToString:@"mdimporter"])
+        return NO;
+
+    if(rolesMask == kLSRolesAll)
+        return YES;
+    if([norm isEqualToString:@"shell"])
+        return (rolesMask & kLSRolesShell) ? YES : NO;
+    if([norm isEqualToString:@"viewer"])
+        return (rolesMask & kLSRolesViewer) ? YES : NO;
+    if([norm isEqualToString:@"editor"])
+        return (rolesMask & (kLSRolesEditor | kLSRolesViewer)) ? YES : NO;
     return NO;
 }
 
 Boolean LSIsNSBundle(CFURLRef cfurl)
 {
-    NSURL *url = (__bridge NSURL *)cfurl;
+    if(cfurl == NULL)
+        return NO;
+    NSURL *url = LSSafeNSURLFromCFURL(cfurl);
     if([[url scheme] isEqualToString:@"file"] &&
-       [[url pathExtension] isEqualToString:@"app"]) {
+       [[url pathExtension] caseInsensitiveCompare:@"app"] == NSOrderedSame) {
        return YES;
     }
     return NO;
@@ -1087,7 +1573,9 @@ Boolean LSIsNSBundle(CFURLRef cfurl)
 
 Boolean LSIsAppDir(CFURLRef cfurl)
 {
-    NSURL *url = (__bridge NSURL *)cfurl;
+    if(cfurl == NULL)
+        return NO;
+    NSURL *url = LSSafeNSURLFromCFURL(cfurl);
     if([[url scheme] isEqualToString:@"file"] &&
        [[url pathExtension] caseInsensitiveCompare:@"appdir"] == NSOrderedSame) {
         NSFileManager *fm = [NSFileManager defaultManager];
@@ -1098,12 +1586,65 @@ Boolean LSIsAppDir(CFURLRef cfurl)
     return NO;
 }
 
+static NSString *_LSSniffMIMETypeForFile(NSString *path)
+{
+    if(path == nil || [path length] == 0)
+        return nil;
+    int fd = open([path fileSystemRepresentation], O_RDONLY);
+    if(fd < 0)
+        return nil;
+    uint8_t buf[256];
+    ssize_t n = read(fd, buf, sizeof(buf));
+    close(fd);
+    if(n <= 0)
+        return nil;
+
+    if(n >= 5 && memcmp(buf, "%PDF-", 5) == 0)
+        return @"application/pdf";
+    if(n >= 8 && memcmp(buf, "\x89PNG\r\n\x1a\n", 8) == 0)
+        return @"image/png";
+    if(n >= 3 && buf[0] == 0xFF && buf[1] == 0xD8 && buf[2] == 0xFF)
+        return @"image/jpeg";
+    if(n >= 6 && (memcmp(buf, "GIF87a", 6) == 0 || memcmp(buf, "GIF89a", 6) == 0))
+        return @"image/gif";
+    if(n >= 4 && (memcmp(buf, "PK\x03\x04", 4) == 0))
+        return @"application/zip";
+    if(n >= 2 && memcmp(buf, "#!", 2) == 0)
+        return @"text/plain";
+
+    NSString *prefix = [[NSString alloc] initWithBytes:buf length:(NSUInteger)n encoding:NSUTF8StringEncoding];
+    if(prefix != nil) {
+        NSString *lower = [[prefix stringByTrimmingCharactersInSet:
+            [NSCharacterSet whitespaceAndNewlineCharacterSet]] lowercaseString];
+        if([lower hasPrefix:@"<!doctype html"] || [lower hasPrefix:@"<html"])
+            return @"text/html";
+        if([lower hasPrefix:@"<?xml"])
+            return @"text/xml";
+        BOOL printable = YES;
+        for(ssize_t i = 0; i < n; i++) {
+            uint8_t c = buf[i];
+            if(c == 0 || (c < 0x20 && c != '\t' && c != '\n' && c != '\r')) {
+                printable = NO;
+                break;
+            }
+        }
+        if(printable)
+            return @"text/plain";
+    }
+    return @"application/octet-stream";
+}
+
 //------------------------------------------------------------------------
 //    PUBLIC API
 //------------------------------------------------------------------------
 
 OSStatus LSOpenCFURLRef(CFURLRef inURL, CFURLRef _Nullable *outLaunchedURL)
 {
+    if(outLaunchedURL != NULL)
+        *outLaunchedURL = NULL;
+    if(inURL == NULL)
+        return kLSDataErr;
+
     LSLaunchURLSpec spec;
     memset(&spec, 0, sizeof(spec));
     spec.itemURLs = CFArrayCreate(NULL, (const void **)&inURL, 1, &kCFTypeArrayCallBacks);
@@ -1115,10 +1656,15 @@ OSStatus LSOpenCFURLRef(CFURLRef inURL, CFURLRef _Nullable *outLaunchedURL)
 
 OSStatus LSOpenFromURLSpec(const LSLaunchURLSpec *inLaunchSpec, CFURLRef _Nullable *outLaunchedURL)
 {
+    if(outLaunchedURL != NULL)
+        *outLaunchedURL = NULL;
+    if(inLaunchSpec == NULL)
+        return kLSDataErr;
+
     _LSInitializeDatabase();
 
     CFArrayRef taskArgs = NULL;
-    CFDictionaryRef taskEnv;
+    CFDictionaryRef taskEnv = NULL;
 
     if(inLaunchSpec->launchFlags & kLSALaunchTaskEnvIsValid)
         taskEnv = inLaunchSpec->taskEnv;
@@ -1129,18 +1675,6 @@ OSStatus LSOpenFromURLSpec(const LSLaunchURLSpec *inLaunchSpec, CFURLRef _Nullab
         taskArgs = inLaunchSpec->taskArgs;
 
     if(inLaunchSpec->appURL) {
-        /* [LSIN] The crash family here prints '+[Object path]:
-         * unrecognized selector' -- name the receiver before the flow
-         * splits, so the failing object is known from the log. */
-        static int lsinTrace;
-        if(lsinTrace++ < 10)
-            NSLog(@"[LSIN] appURL=%p isFile=%d items=%ld",
-                  inLaunchSpec->appURL,
-                  [(__bridge NSURL *)inLaunchSpec->appURL isFileURL],
-                  (long)(inLaunchSpec->itemURLs ?
-                         CFArrayGetCount(inLaunchSpec->itemURLs) : -1));
-        // We are launching this specific application which must be a file URL
-        // Guard against bad data in inLaunchSpec :)
         LSLaunchURLSpec spec;
         memset(&spec, 0, sizeof(spec));
         spec.appURL = inLaunchSpec->appURL;
@@ -1149,16 +1683,10 @@ OSStatus LSOpenFromURLSpec(const LSLaunchURLSpec *inLaunchSpec, CFURLRef _Nullab
         spec.taskArgs = taskArgs;
         spec.taskEnv = taskEnv;
         OSStatus rc = _LSOpenAllWithSpecifiedApp(&spec, outLaunchedURL);
-        if(!(inLaunchSpec->launchFlags & kLSALaunchTaskEnvIsValid))
+        if(!(inLaunchSpec->launchFlags & kLSALaunchTaskEnvIsValid) && taskEnv != NULL)
             CFRelease(taskEnv);
         return rc;
     }
-
-    // We are opening one or more files or URLs with their preferred apps
-    // If any of the items refer to application bundles, they will be launched
-    // NOTE: Plain executable files are NOT considered "applications" here
-    // because file permissions are not reliable. e.g. Samba shares often have
-    // execute permission on non-executable files.
 
     /* NOTE: enumerate with the CF API, not -objectEnumerator: the CFArray
      * arriving here is toll-free bridged but our -objectEnumerator path
@@ -1166,16 +1694,23 @@ OSStatus LSOpenFromURLSpec(const LSLaunchURLSpec *inLaunchSpec, CFURLRef _Nullab
      * that crashes in retain). */
     CFArrayRef cfItems = inLaunchSpec->itemURLs;
     CFIndex nItems = cfItems != NULL ? CFArrayGetCount(cfItems) : 0;
+    if(nItems == 0) {
+        if(!(inLaunchSpec->launchFlags & kLSALaunchTaskEnvIsValid) && taskEnv != NULL)
+            CFRelease(taskEnv);
+        return kLSDataErr;
+    }
+
+    OSStatus overallStatus = 0;
     for(CFIndex itemIdx = 0; itemIdx < nItems; itemIdx++) {
-        /* Non-file URL with a registered handler: launch the handler with
-         * the URL as its open item (e.g. open http://... fronts Firefox).
-         * The item may be a C-CF URL created by the caller (Gecko) — its
-         * _cfisa is the CFRuntimeClass record, so messaging it dispatches
-         * garbage; rebuild a Foundation NSURL first. */
         NSURL *item = LSSafeNSURLFromCFURL((CFURLRef)CFArrayGetValueAtIndex(cfItems, itemIdx));
+        if(item == nil) {
+            overallStatus = kLSDataErr;
+            break;
+        }
+        CFURLRef *slotOut = (itemIdx == 0) ? outLaunchedURL : NULL;
         NSString *scheme = [[item scheme] lowercaseString];
         if(scheme != nil && ![scheme isEqualToString:@"file"]) {
-            NSArray *handlers = LSFindAppsForURLScheme(scheme);
+            NSArray *handlers = LSFindAppsForURLSchemeWithRole(scheme, kLSRolesAll, nil);
             NSURL *handler = [handlers firstObject];
             if(handler != nil) {
                 LSLaunchURLSpec spec;
@@ -1186,15 +1721,19 @@ OSStatus LSOpenFromURLSpec(const LSLaunchURLSpec *inLaunchSpec, CFURLRef _Nullab
                 spec.launchFlags = inLaunchSpec->launchFlags;
                 spec.taskArgs = taskArgs;
                 spec.taskEnv = taskEnv;
-                _LSOpenAllWithSpecifiedApp(&spec, NULL);
+                OSStatus rc = _LSOpenAllWithSpecifiedApp(&spec, slotOut);
                 CFRelease(spec.appURL);
                 CFRelease(spec.itemURLs);
+                if(rc != 0) {
+                    overallStatus = rc;
+                    break;
+                }
                 continue;
             }
-            if(!(inLaunchSpec->launchFlags & kLSALaunchTaskEnvIsValid))
-                CFRelease(taskEnv);
-            return kLSApplicationNotFoundErr;
+            overallStatus = kLSApplicationNotFoundErr;
+            break;
         }
+
         if(LSIsNSBundle((__bridge CFURLRef)item)) {
             LSLaunchURLSpec spec;
             memset(&spec, 0, sizeof(spec));
@@ -1203,8 +1742,12 @@ OSStatus LSOpenFromURLSpec(const LSLaunchURLSpec *inLaunchSpec, CFURLRef _Nullab
             spec.launchFlags = inLaunchSpec->launchFlags;
             spec.taskArgs = taskArgs;
             spec.taskEnv = taskEnv;
-            _LSOpenAllWithSpecifiedApp(&spec, NULL);
+            OSStatus rc = _LSOpenAllWithSpecifiedApp(&spec, slotOut);
             CFRelease(spec.appURL);
+            if(rc != 0) {
+                overallStatus = rc;
+                break;
+            }
         } else if(LSIsAppDir((__bridge CFURLRef)item)) {
             LSLaunchURLSpec spec;
             memset(&spec, 0, sizeof(spec));
@@ -1213,68 +1756,90 @@ OSStatus LSOpenFromURLSpec(const LSLaunchURLSpec *inLaunchSpec, CFURLRef _Nullab
             spec.launchFlags = inLaunchSpec->launchFlags;
             spec.taskArgs = taskArgs;
             spec.taskEnv = taskEnv;
-            _LSOpenAllWithSpecifiedApp(&spec, NULL);
+            OSStatus rc = _LSOpenAllWithSpecifiedApp(&spec, slotOut);
             CFRelease(spec.appURL);
-        } else {
-            NSString *uti = nil;
-            if([[item pathExtension] isEqualToString:@""] == NO)
-                uti = (__bridge_transfer NSString *)UTTypeCreatePreferredIdentifierForTag(kUTTagClassFilenameExtension,
-                    (__bridge CFStringRef)[item pathExtension], NULL);
-
-#ifdef _REWRITE_ME_
-            if(uti == nil) {
-                // We don't have a recognized extension. Try to identify by mime type.
-                QMimeDatabase mimedb;
-                QMimeType mimetype = mimedb.mimeTypeForFile(QString::fromUtf8([[item path] UTF8String]));
-                QStringList parents(mimetype.name());
-                parents.append(mimetype.parentMimeTypes());
-
-                for(QString s : parents) {
-                    NSString *mimestring = [NSString stringWithCString:s.toUtf8()];
-                    uti = (__bridge_transfer NSString *)UTTypeCreatePreferredIdentifierForTag(kUTTagClassMIMEType,
-                        (__bridge CFStringRef)mimestring, NULL);
-                    if(uti)
-                        break;
-                }
+            if(rc != 0) {
+                overallStatus = rc;
+                break;
             }
-#endif // _REWRITE_ME_
+        } else {
+            NSFileManager *fm = [NSFileManager defaultManager];
+            NSString *itemPath = [item path];
+            BOOL isDir = NO;
+            if(itemPath == nil || ![fm fileExistsAtPath:itemPath isDirectory:&isDir]) {
+                overallStatus = kLSDataUnavailableErr;
+                break;
+            }
+
+            NSString *uti = nil;
+            if(isDir) {
+                uti = @"public.folder";
+            } else if([[item pathExtension] length] > 0) {
+                uti = (__bridge_transfer NSString *)UTTypeCreatePreferredIdentifierForTag(
+                    kUTTagClassFilenameExtension, (__bridge CFStringRef)[item pathExtension], NULL);
+            } else {
+                NSString *mime = _LSSniffMIMETypeForFile(itemPath);
+                if(mime != nil) {
+                    uti = (__bridge_transfer NSString *)UTTypeCreatePreferredIdentifierForTag(
+                        kUTTagClassMIMEType, (__bridge CFStringRef)mime, NULL);
+                }
+                if(uti == nil)
+                    uti = @"public.data";
+            }
 
             if(uti == nil) {
-                if(!(inLaunchSpec->launchFlags & kLSALaunchTaskEnvIsValid))
-                    CFRelease(taskEnv);
-                return kLSApplicationNotFoundErr;
+                overallStatus = kLSApplicationNotFoundErr;
+                break;
             }
 
             NSMutableArray *appCandidates = [NSMutableArray arrayWithCapacity:6];
             NSMutableArray *conforms = [NSMutableArray arrayWithCapacity:20];
 
             [conforms addObject:uti];
-            for(int x=0; x<[conforms count]; ++x) {
-                NSString *uti = [conforms objectAtIndex:x];
-                [conforms addObjectsFromArray:(__bridge_transfer NSArray*)UTTypeCopyConformsTo((__bridge CFStringRef)uti)];
+            for(NSUInteger x = 0; x < [conforms count]; ++x) {
+                NSString *cur = [conforms objectAtIndex:x];
+                NSArray *parents = (__bridge_transfer NSArray *)UTTypeCopyConformsTo((__bridge CFStringRef)cur);
+                if(parents != nil) {
+                    for(NSString *p in parents) {
+                        if(![conforms containsObject:p])
+                            [conforms addObject:p];
+                    }
+                }
             }
 
-            int rc = -1;
-            for(int x=0; x<[conforms count] && (rc = LSFindAppsForUTI([conforms objectAtIndex:x], &appCandidates)) != 0; )
-                ++x;
-            if(rc == 0) {
-                LSLaunchURLSpec spec;
-                memset(&spec, 0, sizeof(spec));
-                spec.appURL = (__bridge_retained CFURLRef)[[appCandidates firstObject] copy];
-                spec.itemURLs = (__bridge_retained CFArrayRef)[NSArray arrayWithObject:item];
-                spec.launchFlags = inLaunchSpec->launchFlags;
-                spec.taskArgs = taskArgs;
-                spec.taskEnv = taskEnv;
-                _LSOpenAllWithSpecifiedApp(&spec, NULL);
-                CFRelease(spec.appURL);
-                CFRelease(spec.itemURLs);
+            int rc = kLSApplicationNotFoundErr;
+            for(NSUInteger x = 0; x < [conforms count]; ++x) {
+                if(LSFindAppsForUTI([conforms objectAtIndex:x], &appCandidates) == 0 &&
+                   [appCandidates count] > 0) {
+                    rc = 0;
+                    break;
+                }
             }
-        }    
+            if(rc != 0 || [appCandidates count] == 0) {
+                overallStatus = kLSApplicationNotFoundErr;
+                break;
+            }
+
+            LSLaunchURLSpec spec;
+            memset(&spec, 0, sizeof(spec));
+            spec.appURL = (__bridge_retained CFURLRef)[[appCandidates firstObject] copy];
+            spec.itemURLs = (__bridge_retained CFArrayRef)[NSArray arrayWithObject:item];
+            spec.launchFlags = inLaunchSpec->launchFlags;
+            spec.taskArgs = taskArgs;
+            spec.taskEnv = taskEnv;
+            OSStatus openRc = _LSOpenAllWithSpecifiedApp(&spec, slotOut);
+            CFRelease(spec.appURL);
+            CFRelease(spec.itemURLs);
+            if(openRc != 0) {
+                overallStatus = openRc;
+                break;
+            }
+        }
     }
 
-    if(!(inLaunchSpec->launchFlags & kLSALaunchTaskEnvIsValid))
+    if(!(inLaunchSpec->launchFlags & kLSALaunchTaskEnvIsValid) && taskEnv != NULL)
         CFRelease(taskEnv);
-    return 0;
+    return overallStatus;
 }
 
 OSStatus LSRegisterURL(CFURLRef inURL, Boolean inUpdate)
@@ -1326,49 +1891,109 @@ OSStatus LSRegisterURL(CFURLRef inURL, Boolean inUpdate)
 
 OSStatus LSCanURLAcceptURL(CFURLRef inItemURL, CFURLRef inTargetURL, LSRolesMask inRoleMask, LSAcceptanceFlags inFlags, Boolean *outAcceptsItem)
 {
+    (void)inFlags;
+    if(outAcceptsItem == NULL || inItemURL == NULL || inTargetURL == NULL)
+        return -50; /* paramErr */
     *outAcceptsItem = NO;
     _LSInitializeDatabase();
 
     NSURL *appURL = LSSafeNSURLFromCFURL(inTargetURL);
-    if([appURL isFileURL] == NO)
+    if(appURL == nil || [appURL isFileURL] == NO)
         return kLSDataErr;
 
-    LSAppRecord *appRecord = [LSAppRecord new];
-    if(LSFindRecordInDatabase(appURL, &appRecord) == NO)
-        return kLSApplicationNotFoundErr;
+    LSAppRecord *appRecord = nil;
+    if(LSFindRecordInDatabase(appURL, &appRecord) == NO || appRecord == nil) {
+        if([[NSFileManager defaultManager] fileExistsAtPath:[appURL path]])
+            appRecord = [[LSAppRecord alloc] initWithURL:appURL];
+        if(appRecord == nil)
+            return kLSApplicationNotFoundErr;
+    }
 
     NSURL *itemURL = LSSafeNSURLFromCFURL(inItemURL);
-    if([[itemURL scheme] isEqualToString:@"file"]) {
+    if(itemURL == nil)
+        return kLSDataErr;
+
+    NSString *itemScheme = [[itemURL scheme] lowercaseString];
+    if(itemScheme == nil || [itemScheme isEqualToString:@"file"]) {
         NSString *ext = [itemURL pathExtension];
-        CFStringRef uti = UTTypeCreatePreferredIdentifierForTag(kUTTagClassFilenameExtension,
-		(__bridge CFStringRef)ext, NULL);
+        CFStringRef uti = NULL;
+        BOOL isDir = NO;
+        NSString *itemPath = [itemURL path];
+        if(itemPath != nil && [[NSFileManager defaultManager] fileExistsAtPath:itemPath isDirectory:&isDir] && isDir) {
+            if([ext caseInsensitiveCompare:@"app"] == NSOrderedSame)
+                uti = (__bridge_retained CFStringRef)@"com.apple.application-bundle";
+            else
+                uti = (__bridge_retained CFStringRef)@"public.folder";
+        } else if([ext length] > 0) {
+            uti = UTTypeCreatePreferredIdentifierForTag(kUTTagClassFilenameExtension,
+                (__bridge CFStringRef)ext, NULL);
+        } else if(itemPath != nil) {
+            NSString *mime = _LSSniffMIMETypeForFile(itemPath);
+            if(mime != nil)
+                uti = UTTypeCreatePreferredIdentifierForTag(kUTTagClassMIMEType,
+                    (__bridge CFStringRef)mime, NULL);
+            if(uti == NULL)
+                uti = (__bridge_retained CFStringRef)@"public.data";
+        }
+
+        NSString *utiStr = uti ? (__bridge NSString *)uti : nil;
+        CFArrayRef mimeTags = uti ? UTTypeCopyAllTagsWithClass(uti, kUTTagClassMIMEType) : NULL;
 
         NSEnumerator *docTypes = [[appRecord documentTypes] objectEnumerator];
         NSDictionary *docType;
+        while((docType = [docTypes nextObject]) != nil) {
+            if(![docType isKindOfClass:[NSDictionary class]])
+                continue;
+            if(!_acceptsRole([docType objectForKey:(__bridge NSString *)kCFBundleTypeRoleKey], inRoleMask))
+                continue;
 
-        while(docType = [docTypes nextObject]) {
-            NSArray *things = [docType objectForKey:(__bridge NSString *)kLSItemContentTypesKey];
-            if([things count]) {
-                if(_acceptsThing(things, (__bridge NSString*)uti) && _acceptsRole([docType objectForKey:(__bridge NSString *)kCFBundleTypeRoleKey], inRoleMask)) {
-                    *outAcceptsItem = YES;
-                    break;
-                }
-            } else {
-                things = [docType objectForKey:(__bridge NSString *)kCFBundleTypeExtensionsKey];
-                if(_acceptsThing(things, ext) && _acceptsRole([docType objectForKey:(__bridge NSString *)kCFBundleTypeRoleKey], inRoleMask)) {
-                    *outAcceptsItem = YES;
-                    break;
+            BOOL matched = NO;
+            NSArray *ctypes = [docType objectForKey:(__bridge NSString *)kLSItemContentTypesKey];
+            if([ctypes isKindOfClass:[NSArray class]] && [ctypes count] > 0 && uti != NULL) {
+                for(NSString *declaredUTI in ctypes) {
+                    if(![declaredUTI isKindOfClass:[NSString class]])
+                        continue;
+                    if([declaredUTI isEqualToString:@"*"] ||
+                       UTTypeConformsTo(uti, (__bridge CFStringRef)declaredUTI)) {
+                        matched = YES;
+                        break;
+                    }
                 }
             }
+            if(!matched && [ext length] > 0) {
+                NSArray *exts = [docType objectForKey:(__bridge NSString *)kCFBundleTypeExtensionsKey];
+                if(_acceptsThing(exts, ext))
+                    matched = YES;
+            }
+            if(!matched && mimeTags != NULL) {
+                NSArray *mimes = [docType objectForKey:@"CFBundleTypeMIMETypes"];
+                if([mimes isKindOfClass:[NSArray class]] && [mimes count] > 0) {
+                    CFIndex mc = CFArrayGetCount(mimeTags);
+                    for(CFIndex mi = 0; mi < mc; mi++) {
+                        NSString *m = (__bridge NSString *)CFArrayGetValueAtIndex(mimeTags, mi);
+                        if(_acceptsThing(mimes, m)) {
+                            matched = YES;
+                            break;
+                        }
+                    }
+                }
+            }
+            if(matched) {
+                *outAcceptsItem = YES;
+                break;
+            }
         }
-        CFRelease(uti);
+        (void)utiStr;
+        if(mimeTags != NULL) CFRelease(mimeTags);
+        if(uti != NULL) CFRelease(uti);
     } else {
-        NSString *itemScheme = [itemURL scheme];
         NSEnumerator *appSchemes = [[appRecord URLSchemes] objectEnumerator];
         NSDictionary *appScheme;
-
-        while(appScheme = [appSchemes nextObject]) {
-            if(_acceptsThing([appScheme objectForKey:(__bridge NSString *)kCFBundleURLSchemesKey], itemScheme) && _acceptsRole([appScheme objectForKey:(__bridge NSString *)kCFBundleTypeRoleKey], inRoleMask)) {
+        while((appScheme = [appSchemes nextObject]) != nil) {
+            if(![appScheme isKindOfClass:[NSDictionary class]])
+                continue;
+            if(_acceptsThing([appScheme objectForKey:(__bridge NSString *)kCFBundleURLSchemesKey], itemScheme) &&
+               _acceptsRole([appScheme objectForKey:(__bridge NSString *)kCFBundleTypeRoleKey], inRoleMask)) {
                 *outAcceptsItem = YES;
                 break;
             }
@@ -1378,51 +2003,50 @@ OSStatus LSCanURLAcceptURL(CFURLRef inItemURL, CFURLRef inTargetURL, LSRolesMask
     return 0;
 }
 
+extern "C" OSStatus LSGetApplicationForURL(CFURLRef inURL, LSRolesMask inRoleMask,
+    void *outAppRef, CFURLRef *outAppURL);
 
-/*
- * Scheme handler lookup (10.3+).  There is no URL-scheme handler registry in
- * this LaunchServices yet: the database records bundle URL schemes, but no
- * default-handler preference.  Return the honest answer -- an empty handler
- * list and no default -- instead of a fabricated bundle path.  Firefox binds
- * these lazily while opening a window, so they have to exist as real symbols.
- */
-extern "C" CFArrayRef LSCopyAllHandlersForURLScheme(CFStringRef inURLScheme)
+extern "C" CFArrayRef LSCopyAllRoleHandlersForURLScheme(CFStringRef inURLScheme, LSRolesMask inRoleMask)
 {
+    if(inURLScheme == NULL)
+        return NULL;
     _LSInitializeDatabase();
     NSString *scheme = [LSSafeNSStringFromCFString(inURLScheme) lowercaseString];
-    NSArray *apps = LSFindAppsForURLScheme(scheme);
-    return (__bridge_retained CFArrayRef)[apps copy];
+    if(scheme == nil || [scheme length] == 0)
+        return (__bridge_retained CFArrayRef)[NSArray array];
+    NSMutableArray *bundleIDs = [NSMutableArray array];
+    LSFindAppsForURLSchemeWithRole(scheme, inRoleMask, bundleIDs);
+    return (__bridge_retained CFArrayRef)[NSMutableArray arrayWithArray:bundleIDs];
+}
+
+extern "C" CFArrayRef LSCopyAllHandlersForURLScheme(CFStringRef inURLScheme)
+{
+    return LSCopyAllRoleHandlersForURLScheme(inURLScheme, kLSRolesAll);
 }
 
 extern "C" CFStringRef LSCopyDefaultHandlerForURLScheme(CFStringRef inURLScheme)
 {
-    _LSInitializeDatabase();
-    NSString *scheme = [LSSafeNSStringFromCFString(inURLScheme) lowercaseString];
-    NSArray *apps = LSFindAppsForURLScheme(scheme);
-    NSURL *handlerURL = [apps firstObject];
-    if(handlerURL == nil) {
-        fprintf(stderr, "[compat] LaunchServices: no handler for URL scheme %s\n",
-                [scheme UTF8String]);
+    CFArrayRef handlers = LSCopyAllRoleHandlersForURLScheme(inURLScheme, kLSRolesAll);
+    if(handlers == NULL)
         return NULL;
+    CFStringRef result = NULL;
+    if(CFArrayGetCount(handlers) > 0) {
+        result = (CFStringRef)CFArrayGetValueAtIndex(handlers, 0);
+        CFRetain(result);
     }
-    NSString *bid = nil;
-    LSAppRecord *rec = nil;
-    if(LSFindRecordInDatabase(handlerURL, &rec)) bid = [rec name];
-    NSURL *retURL = (bid != nil ? nil : handlerURL);
-    NSString *retStr = (bid != nil ? bid : nil);
-    return (__bridge_retained CFStringRef)(retStr != nil ? retStr : [retURL absoluteString]);
+    CFRelease(handlers);
+    return result;
 }
 
-/* 10.6+: default application for a URL (scheme handler lookup). */
+/* 10.6+: default application for a URL. */
 extern "C" CFURLRef LSCopyDefaultApplicationURLForURL(CFURLRef inURL, LSRolesMask inRoleMask, CFErrorRef *outError)
 {
-    _LSInitializeDatabase();
-    NSString *scheme = [[LSSafeNSURLFromCFURL(inURL) scheme] lowercaseString];
-    NSArray *apps = LSFindAppsForURLScheme(scheme);
-    NSURL *handlerURL = [apps firstObject];
-    if(handlerURL != nil && outError) *outError = NULL;
-    if(handlerURL == nil && outError) *outError = NULL;
-    return (__bridge_retained CFURLRef)handlerURL;
+    if(outError) *outError = NULL;
+    CFURLRef appURL = NULL;
+    OSStatus rc = LSGetApplicationForURL(inURL, inRoleMask, NULL, &appURL);
+    if(rc != 0)
+        return NULL;
+    return appURL;
 }
 
 /* Scan registered apps for one handling any UTI in utis OR MIME type in mimeType. */
@@ -1445,6 +2069,8 @@ static NSArray *LSFindAppsForContentTypesOrMIME(NSArray *utis, NSString *mimeTyp
         LSAppRecord *rec = [NSKeyedUnarchiver unarchiveObjectWithData:blob];
         if(rec == nil) continue;
         for(NSDictionary *docType in [rec documentTypes]) {
+            if(![docType isKindOfClass:[NSDictionary class]])
+                continue;
             if(!_acceptsRole([docType objectForKey:(__bridge NSString *)kCFBundleTypeRoleKey], inRoleMask))
                 continue;
             BOOL matched = NO;
@@ -1457,9 +2083,19 @@ static NSArray *LSFindAppsForContentTypesOrMIME(NSArray *utis, NSString *mimeTyp
                 NSArray *ctypes = [docType objectForKey:(__bridge NSString *)kLSItemContentTypesKey];
                 NSArray *exts = [docType objectForKey:(__bridge NSString *)kCFBundleTypeExtensionsKey];
                 for(NSString *u in utis) {
-                    if([ctypes count] && _acceptsThing(ctypes, u)) {
-                        matched = YES;
-                        break;
+                    if([ctypes count]) {
+                        if(_acceptsThing(ctypes, u)) {
+                            matched = YES;
+                            break;
+                        }
+                        for(NSString *declared in ctypes) {
+                            if([declared isKindOfClass:[NSString class]] &&
+                               UTTypeConformsTo((__bridge CFStringRef)u, (__bridge CFStringRef)declared)) {
+                                matched = YES;
+                                break;
+                            }
+                        }
+                        if(matched) break;
                     }
                     if([exts count]) {
                         CFArrayRef tags = UTTypeCopyAllTagsWithClass((__bridge CFStringRef)u, kUTTagClassFilenameExtension);
@@ -1477,7 +2113,7 @@ static NSArray *LSFindAppsForContentTypesOrMIME(NSArray *utis, NSString *mimeTyp
                 }
             }
             if(matched) {
-                if([rec URL] != nil)
+                if([rec URL] != nil && ![found containsObject:[rec URL]])
                     [found addObject:[rec URL]];
                 break;
             }
@@ -1604,6 +2240,80 @@ extern "C" OSStatus LSGetApplicationForInfo(OSType inType, OSType inCreator,
     return 0;
 }
 
+extern "C" OSStatus LSGetApplicationForURL(CFURLRef inURL, LSRolesMask inRoleMask,
+    void *outAppRef, CFURLRef *outAppURL)
+{
+    if(outAppURL) *outAppURL = NULL;
+    if(inURL == NULL)
+        return -50; /* paramErr */
+    _LSInitializeDatabase();
+
+    NSURL *url = LSSafeNSURLFromCFURL(inURL);
+    if(url == nil)
+        return kLSDataErr;
+
+    NSURL *handlerURL = nil;
+    NSString *scheme = [[url scheme] lowercaseString];
+    if(scheme != nil && ![scheme isEqualToString:@"file"]) {
+        NSArray *apps = LSFindAppsForURLSchemeWithRole(scheme, inRoleMask, nil);
+        handlerURL = [apps firstObject];
+    } else {
+        NSString *ext = [url pathExtension];
+        NSString *path = [url path];
+        NSString *mime = nil;
+        NSMutableArray *utis = [NSMutableArray array];
+
+        BOOL isDir = NO;
+        if(path != nil && [[NSFileManager defaultManager] fileExistsAtPath:path isDirectory:&isDir] && isDir) {
+            if([ext caseInsensitiveCompare:@"app"] == NSOrderedSame)
+                [utis addObject:@"com.apple.application-bundle"];
+            else
+                [utis addObject:@"public.folder"];
+        } else if([ext length] > 0) {
+            CFArrayRef all = UTTypeCreateAllIdentifiersForTag(kUTTagClassFilenameExtension,
+                (__bridge CFStringRef)ext, NULL);
+            if(all != NULL) {
+                for(CFIndex i = 0; i < CFArrayGetCount(all); i++)
+                    [utis addObject:(__bridge NSString *)CFArrayGetValueAtIndex(all, i)];
+                CFRelease(all);
+            }
+            if([utis count] == 0) {
+                CFStringRef dyn = UTTypeCreatePreferredIdentifierForTag(
+                    kUTTagClassFilenameExtension, (__bridge CFStringRef)ext, NULL);
+                if(dyn != NULL) {
+                    [utis addObject:(__bridge_transfer NSString *)dyn];
+                }
+            }
+        } else if(path != nil) {
+            mime = _LSSniffMIMETypeForFile(path);
+            if(mime != nil) {
+                CFStringRef muti = UTTypeCreatePreferredIdentifierForTag(
+                    kUTTagClassMIMEType, (__bridge CFStringRef)mime, NULL);
+                if(muti != NULL)
+                    [utis addObject:(__bridge_transfer NSString *)muti];
+            }
+            if([utis count] == 0)
+                [utis addObject:@"public.data"];
+        }
+
+        if([utis count] > 0 || mime != nil) {
+            NSArray *apps = LSFindAppsForContentTypesOrMIME(utis, mime, inRoleMask);
+            handlerURL = [apps firstObject];
+        }
+        if(handlerURL == nil && [ext length] > 0) {
+            return LSGetApplicationForInfo(0, 0, (__bridge CFStringRef)ext, inRoleMask, outAppRef, outAppURL);
+        }
+    }
+
+    if(handlerURL == nil)
+        return kLSApplicationNotFoundErr;
+    if(outAppRef != NULL)
+        LSFillFSRefFromPath([handlerURL path], outAppRef);
+    if(outAppURL != NULL)
+        *outAppURL = (__bridge_retained CFURLRef)handlerURL;
+    return 0;
+}
+
 extern "C" OSStatus LSGetApplicationForItem(const void *inItemRef, LSRolesMask inRoleMask,
     void *outAppRef, CFURLRef *outAppURL)
 {
@@ -1611,10 +2321,24 @@ extern "C" OSStatus LSGetApplicationForItem(const void *inItemRef, LSRolesMask i
     NSString *path = LSPathFromFSRef(inItemRef);
     if (path == nil)
         return kLSApplicationNotFoundErr;
-    NSString *ext = [path pathExtension];
-    if ([ext length] == 0)
-        return kLSApplicationNotFoundErr;
-    return LSGetApplicationForInfo(0, 0, (__bridge CFStringRef)ext, inRoleMask, outAppRef, outAppURL);
+    NSURL *itemURL = [NSURL fileURLWithPath:path];
+    return LSGetApplicationForURL((__bridge CFURLRef)itemURL, inRoleMask, outAppRef, outAppURL);
+}
+
+extern "C" OSStatus LSCanRefAcceptItem(const void *inItemFSRef, const void *inTargetRef,
+    LSRolesMask inRoleMask, LSAcceptanceFlags inFlags, Boolean *outAcceptsItem)
+{
+    if(outAcceptsItem == NULL)
+        return -50;
+    *outAcceptsItem = false;
+    NSString *itemPath = LSPathFromFSRef(inItemFSRef);
+    NSString *targetPath = LSPathFromFSRef(inTargetRef);
+    if(itemPath == nil || targetPath == nil)
+        return -50;
+    NSURL *itemURL = [NSURL fileURLWithPath:itemPath];
+    NSURL *targetURL = [NSURL fileURLWithPath:targetPath];
+    return LSCanURLAcceptURL((__bridge CFURLRef)itemURL, (__bridge CFURLRef)targetURL,
+                             inRoleMask, inFlags, outAcceptsItem);
 }
 
 extern "C" OSStatus LSCopyItemAttribute(CFURLRef inItemURL, LSRolesMask inRoleMask,
@@ -1662,9 +2386,9 @@ extern "C" OSStatus LSCopyItemAttribute(CFURLRef inItemURL, LSRolesMask inRoleMa
     if ([attr isEqualToString:@"LSItemContentType"]) {
         if (S_ISDIR(st.st_mode)) {
             if ([ext caseInsensitiveCompare:@"app"] == NSOrderedSame)
-                *outValue = CFStringCreateCopy(kCFAllocatorDefault, CFSTR("com.apple.application-bundle"));
+                *outValue = (__bridge_retained CFStringRef)@"com.apple.application-bundle";
             else
-                *outValue = CFStringCreateCopy(kCFAllocatorDefault, CFSTR("public.folder"));
+                *outValue = (__bridge_retained CFStringRef)@"public.folder";
             return 0;
         }
         if ([ext length] > 0) {
@@ -1675,7 +2399,7 @@ extern "C" OSStatus LSCopyItemAttribute(CFURLRef inItemURL, LSRolesMask inRoleMa
                 return 0;
             }
         }
-        *outValue = CFStringCreateCopy(kCFAllocatorDefault, CFSTR("public.data"));
+        *outValue = (__bridge_retained CFStringRef)@"public.data";
         return 0;
     }
     return kLSApplicationNotFoundErr;

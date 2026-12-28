@@ -12,6 +12,17 @@ THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR IMPLI
 #import <AppKit/NSColor.h>
 #import <AppKit/NSRaise.h>
 #import <AppKit/NSPasteboard.h>
+#import <objc/runtime.h>
+#include <stdint.h>
+
+static const void *kIncrementalDataKey = &kIncrementalDataKey;
+static const void *kPlanarCGDataKey = &kPlanarCGDataKey;
+
+enum {
+   _NSBitmapLoadStatusWillNeedAllData = -3,
+   _NSBitmapLoadStatusInvalidData = -4,
+   _NSBitmapLoadStatusCompleted = -6
+};
 
 NSString* NSImageCompressionFactor = @"NSImageCompressionFactor";
 
@@ -54,12 +65,30 @@ NSString* NSImageCompressionFactor = @"NSImageCompressionFactor";
 }
 
 +(void)getTIFFCompressionTypes:(const NSTIFFCompression **)types count:(int *)count {
-   NSUnimplementedMethod();
+   static const NSTIFFCompression kTIFFCompressionTypes[] = {
+      NSTIFFCompressionNone,
+      NSTIFFCompressionPackBits,
+      NSTIFFCompressionLZW,
+      NSTIFFCompressionJPEG
+   };
+   if(types != NULL)
+      *types = kTIFFCompressionTypes;
+   if(count != NULL)
+      *count = sizeof(kTIFFCompressionTypes) / sizeof(kTIFFCompressionTypes[0]);
 }
 
 +(NSString *)localizedNameForTIFFCompressionType:(NSTIFFCompression)type {
-   NSUnimplementedMethod();
-   return nil;
+   switch(type){
+    case NSTIFFCompressionNone: return @"None";
+    case NSTIFFCompressionCCITTFAX3: return @"CCITT Fax 3";
+    case NSTIFFCompressionCCITTFAX4: return @"CCITT Fax 4";
+    case NSTIFFCompressionLZW: return @"LZW";
+    case NSTIFFCompressionJPEG: return @"JPEG";
+    case NSTIFFCompressionNEXT: return @"NeXT";
+    case NSTIFFCompressionPackBits: return @"PackBits";
+    case NSTIFFCompressionOldJPEG: return @"Old JPEG";
+    default: return @"Unknown";
+   }
 }
 
 +(NSData *)TIFFRepresentationOfImageRepsInArray:(NSArray *)array {
@@ -80,9 +109,59 @@ NSString* NSImageCompressionFactor = @"NSImageCompressionFactor";
    return result;
 }
 
+static CFStringRef _NSBitmapUTIFromFileType(NSBitmapImageFileType type) {
+   switch(type){
+    case NSTIFFFileType: return (CFStringRef)@"public.tiff";
+    case NSBMPFileType: return (CFStringRef)@"com.microsoft.bmp";
+    case NSGIFFileType: return (CFStringRef)@"com.compuserve.gif";
+    case NSJPEGFileType: return (CFStringRef)@"public.jpeg";
+    case NSPNGFileType: return (CFStringRef)@"public.png";
+    case NSJPEG2000FileType: return (CFStringRef)@"public.jpeg-2000";
+    default: return NULL;
+   }
+}
+
 +(NSData *)representationOfImageRepsInArray:(NSArray *)array usingType:(NSBitmapImageFileType)type properties:(NSDictionary *)properties {
-   NSUnimplementedMethod();
-   return nil;
+   CFStringRef uti = _NSBitmapUTIFromFileType(type);
+   if(uti == NULL || array == nil || [array count] == 0)
+      return nil;
+
+   NSMutableArray *bitmaps = [NSMutableArray arrayWithCapacity:[array count]];
+   for(id rep in array){
+      if([rep isKindOfClass:[NSBitmapImageRep class]] && [(NSBitmapImageRep *)rep CGImage] != NULL)
+         [bitmaps addObject:rep];
+   }
+   if([bitmaps count] == 0)
+      return nil;
+
+   NSMutableDictionary *cgProperties = [NSMutableDictionary dictionary];
+   if(properties != nil){
+      id compressionFactor = [properties objectForKey:NSImageCompressionFactor];
+      if(compressionFactor != nil)
+         [cgProperties setObject:compressionFactor forKey:(id)kCGImageDestinationLossyCompressionQuality];
+   }
+
+   NSMutableData *result = [NSMutableData data];
+   CGImageDestinationRef dest = CGImageDestinationCreateWithData((CFMutableDataRef)result, uti, [bitmaps count], (CFDictionaryRef)cgProperties);
+   if(dest == NULL)
+      return nil;
+
+   for(NSBitmapImageRep *bitmap in bitmaps){
+      CGImageRef cgImage = [bitmap CGImage];
+      if(cgImage != NULL){
+         NSMutableDictionary *imgProps = [NSMutableDictionary dictionaryWithDictionary:cgProperties];
+         NSSize size = [bitmap size];
+         if(size.width > 0){
+            int dpi = (int)ceilf(72.0f * [bitmap pixelsWide] / size.width);
+            [imgProps setObject:[NSNumber numberWithInt:dpi] forKey:(id)kCGImageDestinationDPI];
+         }
+         CGImageDestinationAddImage(dest, cgImage, (CFDictionaryRef)imgProps);
+      }
+   }
+
+   CGImageDestinationFinalize(dest);
+   CFRelease(dest);
+   return result;
 }
 
 +(NSArray *)imageUnfilteredPasteboardTypes {
@@ -206,8 +285,10 @@ NSString* NSImageCompressionFactor = @"NSImageCompressionFactor";
 }
 
 -initForIncrementalLoad {
-   NSUnimplementedMethod();
-   return nil;
+   _properties = [[NSMutableDictionary alloc] init];
+   NSMutableData *buf = [NSMutableData data];
+   objc_setAssociatedObject(self, kIncrementalDataKey, buf, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+   return self;
 }
 
 -initWithFocusedViewRect:(NSRect)rect {
@@ -401,8 +482,33 @@ NSString* NSImageCompressionFactor = @"NSImageCompressionFactor";
 
 
 -(int)incrementalLoadFromData:(NSData *)data complete:(BOOL)complete {
-   NSUnimplementedMethod();
-   return 0;
+   NSMutableData *buf = objc_getAssociatedObject(self, kIncrementalDataKey);
+   if(buf == nil){
+      buf = [NSMutableData data];
+      objc_setAssociatedObject(self, kIncrementalDataKey, buf, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+   }
+   if(data != nil && [data length] > 0)
+      [buf appendData:data];
+
+   if(!complete)
+      return _NSBitmapLoadStatusWillNeedAllData;
+
+   if([buf length] == 0)
+      return _NSBitmapLoadStatusInvalidData;
+
+   CGImageSourceRef imageSource = CGImageSourceCreateWithData((CFDataRef)buf, nil);
+   if(imageSource == NULL)
+      return _NSBitmapLoadStatusInvalidData;
+
+   CGImageRef cgImage = CGImageSourceCreateImageAtIndex(imageSource, 0, nil);
+   CFRelease(imageSource);
+   if(cgImage == NULL)
+      return _NSBitmapLoadStatusInvalidData;
+
+   [self initWithCGImage:cgImage];
+   CGImageRelease(cgImage);
+   objc_setAssociatedObject(self, kIncrementalDataKey, nil, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+   return _NSBitmapLoadStatusCompleted;
 }
 
 
@@ -454,7 +560,50 @@ NSString* NSImageCompressionFactor = @"NSImageCompressionFactor";
 
 -(void)getPixel:(NSUInteger[])pixel atX:(NSInteger)x y:(NSInteger)y
 {
-   NSUnimplementedMethod();
+   if(pixel == NULL || x < 0 || x >= _pixelsWide || y < 0 || y >= _pixelsHigh)
+      return;
+
+   [self createBitmapIfNeeded];
+
+   if(_isPlanar){
+      int i;
+      for(i = 0; i < _samplesPerPixel; i++){
+         const unsigned char *plane = _bitmapPlanes[i];
+         if(_bitsPerSample == 8){
+            pixel[i] = plane[_bytesPerRow * y + x];
+         } else if(_bitsPerSample == 16){
+            const uint16_t *p16 = (const uint16_t *)(plane + _bytesPerRow * y + x * 2);
+            pixel[i] = *p16;
+         } else if(_bitsPerSample == 32){
+            const uint32_t *p32 = (const uint32_t *)(plane + _bytesPerRow * y + x * 4);
+            pixel[i] = *p32;
+         } else if(_bitsPerSample == 1){
+            pixel[i] = (plane[_bytesPerRow * y + (x >> 3)] >> (7 - (x & 7))) & 1;
+         } else {
+            pixel[i] = 0;
+         }
+      }
+   } else {
+      const unsigned char *bits = _bitmapPlanes[0] + _bytesPerRow * y + (x * _bitsPerPixel) / 8;
+      int i;
+      if(_bitsPerSample == 8){
+         for(i = 0; i < _samplesPerPixel; i++)
+            pixel[i] = bits[i];
+      } else if(_bitsPerSample == 16){
+         const uint16_t *p16 = (const uint16_t *)bits;
+         for(i = 0; i < _samplesPerPixel; i++)
+            pixel[i] = p16[i];
+      } else if(_bitsPerSample == 32){
+         const uint32_t *p32 = (const uint32_t *)bits;
+         for(i = 0; i < _samplesPerPixel; i++)
+            pixel[i] = p32[i];
+      } else if(_bitsPerSample == 1){
+         pixel[0] = (bits[0] >> (7 - (x & 7))) & 1;
+      } else {
+         for(i = 0; i < _samplesPerPixel; i++)
+            pixel[i] = 0;
+      }
+   }
 }
 
 -(void)setPixel:(NSUInteger[])pixel atX:(NSInteger)x y:(NSInteger)y
@@ -464,25 +613,102 @@ NSString* NSImageCompressionFactor = @"NSImageCompressionFactor";
 
    [self createBitmapIfNeeded];
    
-	if(_isPlanar) {
-		NSUnimplementedMethod();
-	} else {
-		if(_bitsPerPixel/_samplesPerPixel!=8) {
-			NSUnimplementedMethod();
-		}
-		unsigned char *bits=_bitmapPlanes[0]+_bytesPerRow*y+(x*_bitsPerPixel)/8;
-    
-		int i;
-   
-		for( i = 0; i < _samplesPerPixel; i++) {
-			bits[i]=pixel[i];
-		}
-	}
+   if(_isPlanar) {
+      int i;
+      for(i = 0; i < _samplesPerPixel; i++){
+         unsigned char *plane = _bitmapPlanes[i];
+         if(_bitsPerSample == 8){
+            plane[_bytesPerRow * y + x] = (unsigned char)pixel[i];
+         } else if(_bitsPerSample == 16){
+            uint16_t *p16 = (uint16_t *)(plane + _bytesPerRow * y + x * 2);
+            *p16 = (uint16_t)pixel[i];
+         } else if(_bitsPerSample == 32){
+            uint32_t *p32 = (uint32_t *)(plane + _bytesPerRow * y + x * 4);
+            *p32 = (uint32_t)pixel[i];
+         } else if(_bitsPerSample == 1){
+            unsigned char *b = plane + _bytesPerRow * y + (x >> 3);
+            unsigned char mask = (unsigned char)(1 << (7 - (x & 7)));
+            if(pixel[i] & 1) *b |= mask;
+            else *b &= ~mask;
+         }
+      }
+   } else {
+      unsigned char *bits = _bitmapPlanes[0] + _bytesPerRow * y + (x * _bitsPerPixel) / 8;
+      int i;
+      if(_bitsPerSample == 8){
+         for(i = 0; i < _samplesPerPixel; i++)
+            bits[i] = (unsigned char)pixel[i];
+      } else if(_bitsPerSample == 16){
+         uint16_t *p16 = (uint16_t *)bits;
+         for(i = 0; i < _samplesPerPixel; i++)
+            p16[i] = (uint16_t)pixel[i];
+      } else if(_bitsPerSample == 32){
+         uint32_t *p32 = (uint32_t *)bits;
+         for(i = 0; i < _samplesPerPixel; i++)
+            p32[i] = (uint32_t)pixel[i];
+      } else if(_bitsPerSample == 1){
+         unsigned char mask = (unsigned char)(1 << (7 - (x & 7)));
+         if(pixel[0] & 1) bits[0] |= mask;
+         else bits[0] &= ~mask;
+      }
+   }
 }
 
--(NSColor *)colorAtX:(NSInteger)x y:(NSInteger)y {   
-   NSUnimplementedMethod();
-   return nil;
+-(NSColor *)colorAtX:(NSInteger)x y:(NSInteger)y {
+   if(x < 0 || x >= _pixelsWide || y < 0 || y >= _pixelsHigh || _samplesPerPixel <= 0)
+      return nil;
+
+   NSUInteger pixels[_samplesPerPixel];
+   CGFloat components[_samplesPerPixel];
+   [self getPixel:pixels atX:x y:y];
+
+   if(_bitmapFormat & NSFloatingPointSamplesBitmapFormat){
+      for(int i = 0; i < _samplesPerPixel; i++){
+         uint32_t raw = (uint32_t)pixels[i];
+         float f = 0.0f;
+         memcpy(&f, &raw, sizeof(f));
+         components[i] = f;
+      }
+   } else {
+      NSUInteger maxValue = (_bitsPerSample >= 32) ? 0xFFFFFFFFUL : ((1UL << _bitsPerSample) - 1);
+      if(maxValue == 0) maxValue = 1;
+      for(int i = 0; i < _samplesPerPixel; i++)
+         components[i] = (CGFloat)pixels[i] / (CGFloat)maxValue;
+   }
+
+   CGFloat alpha = 1.0;
+   int colorComponents = _samplesPerPixel;
+   if(_hasAlpha && _samplesPerPixel > 1){
+      colorComponents = _samplesPerPixel - 1;
+      if(_bitmapFormat & NSAlphaFirstBitmapFormat){
+         alpha = components[0];
+         for(int i = 0; i < colorComponents; i++)
+            components[i] = components[i + 1];
+      } else {
+         alpha = components[colorComponents];
+      }
+      if(!(_bitmapFormat & NSAlphaNonpremultipliedBitmapFormat) && alpha > 0.0){
+         for(int i = 0; i < colorComponents; i++){
+            components[i] /= alpha;
+            if(components[i] > 1.0) components[i] = 1.0;
+         }
+      }
+   }
+
+   if(colorComponents == 1){
+      if([_colorSpaceName isEqualToString:NSDeviceWhiteColorSpace] || [_colorSpaceName isEqualToString:NSDeviceBlackColorSpace])
+         return [NSColor colorWithDeviceWhite:components[0] alpha:alpha];
+      return [NSColor colorWithCalibratedWhite:components[0] alpha:alpha];
+   }
+   if(colorComponents == 4){
+      return [NSColor colorWithDeviceCyan:components[0] magenta:components[1] yellow:components[2] black:components[3] alpha:alpha];
+   }
+   CGFloat r = colorComponents > 0 ? components[0] : 0.0;
+   CGFloat g = colorComponents > 1 ? components[1] : r;
+   CGFloat b = colorComponents > 2 ? components[2] : r;
+   if([_colorSpaceName isEqualToString:NSDeviceRGBColorSpace])
+      return [NSColor colorWithDeviceRed:r green:g blue:b alpha:alpha];
+   return [NSColor colorWithCalibratedRed:r green:g blue:b alpha:alpha];
 }
 
 -(void)setColor:(NSColor *)color atX:(NSInteger)x y:(NSInteger)y
@@ -492,7 +718,7 @@ NSString* NSImageCompressionFactor = @"NSImageCompressionFactor";
 
    NSInteger i,numberOfComponents=[color numberOfComponents];
    CGFloat   components[numberOfComponents];
-   unsigned  pixels[numberOfComponents];
+   NSUInteger pixels[numberOfComponents];
 
 	// Extract the RGBA components
    [color getComponents:components];
@@ -524,17 +750,16 @@ NSString* NSImageCompressionFactor = @"NSImageCompressionFactor";
 	
 	if(_bitmapFormat&NSFloatingPointSamplesBitmapFormat){
 		for(i=0;i<numberOfComponents;i++) {
-			((float *)pixels)[i]=MAX(0.0f,MIN(1.0f,components[i])); // clamp just in case
+			float f = (float)MAX(0.0f,MIN(1.0f,components[i]));
+			uint32_t raw = 0;
+			memcpy(&raw, &f, sizeof(f));
+			pixels[i] = raw;
 		}
 	} else {
 		int maxValue=(1<<[self bitsPerSample])-1;
     
 		for(i=0;i<numberOfComponents;i++){
-#ifdef __LITTLE_ENDIAN__
-			pixels[i]=MAX(0,MIN(maxValue,(int)(components[(numberOfComponents - 1) - i]*maxValue))); // clamp just in case
-#else
-			pixels[i]=MAX(0,MIN(maxValue,(int)(components[i]*maxValue))); // clamp just in case
-#endif
+			pixels[i]=(NSUInteger)MAX(0,MIN(maxValue,(int)(components[i]*maxValue + 0.5))); // clamp just in case
 		}
    }
    
@@ -546,24 +771,74 @@ NSString* NSImageCompressionFactor = @"NSImageCompressionFactor";
 }
 
 -(void)setProperty:(NSString *)property withValue:value {
-   [_properties setObject:value forKey:property];
+   if(_properties == nil)
+      _properties = [[NSMutableDictionary alloc] init];
+   if(value != nil)
+      [_properties setObject:value forKey:property];
+   else
+      [_properties removeObjectForKey:property];
 }
 
 -(void)colorizeByMappingGray:(float)gray toColor:(NSColor *)color blackMapping:(NSColor *)blackMapping whiteMapping:(NSColor *)whiteMapping {
-   NSUnimplementedMethod();
+   NSColor *cMid = [(color ?: [NSColor grayColor]) colorUsingColorSpaceName:NSDeviceRGBColorSpace];
+   NSColor *cBlack = [(blackMapping ?: [NSColor blackColor]) colorUsingColorSpaceName:NSDeviceRGBColorSpace];
+   NSColor *cWhite = [(whiteMapping ?: [NSColor whiteColor]) colorUsingColorSpaceName:NSDeviceRGBColorSpace];
+   CGFloat mr, mg, mb, ma, br, bg, bb, ba, wr, wg, wb, wa;
+   [cMid getRed:&mr green:&mg blue:&mb alpha:&ma];
+   [cBlack getRed:&br green:&bg blue:&bb alpha:&ba];
+   [cWhite getRed:&wr green:&wg blue:&wb alpha:&wa];
+
+   if(gray <= 0.0f) gray = 0.001f;
+   if(gray >= 1.0f) gray = 0.999f;
+
+   for(NSInteger y = 0; y < _pixelsHigh; y++){
+      for(NSInteger x = 0; x < _pixelsWide; x++){
+         NSColor *px = [[self colorAtX:x y:y] colorUsingColorSpaceName:NSDeviceRGBColorSpace];
+         if(px == nil) continue;
+         CGFloat r, g, b, a;
+         [px getRed:&r green:&g blue:&b alpha:&a];
+         CGFloat lum = 0.299 * r + 0.587 * g + 0.114 * b;
+         CGFloat outR, outG, outB;
+         if(lum <= gray){
+            CGFloat t = lum / gray;
+            outR = br + t * (mr - br);
+            outG = bg + t * (mg - bg);
+            outB = bb + t * (mb - bb);
+         } else {
+            CGFloat t = (lum - gray) / (1.0 - gray);
+            outR = mr + t * (wr - mr);
+            outG = mg + t * (wg - mg);
+            outB = mb + t * (wb - mb);
+         }
+         [self setColor:[NSColor colorWithDeviceRed:outR green:outG blue:outB alpha:a] atX:x y:y];
+      }
+   }
 }
 
 -(void)getCompression:(NSTIFFCompression *)compression factor:(float *)factor {
-   NSUnimplementedMethod();
+   NSNumber *comp = [self valueForProperty:@"NSImageCompressionMethod"];
+   NSNumber *fac = [self valueForProperty:NSImageCompressionFactor];
+   if(compression != NULL)
+      *compression = (comp != nil) ? (NSTIFFCompression)[comp integerValue] : NSTIFFCompressionNone;
+   if(factor != NULL)
+      *factor = (fac != nil) ? [fac floatValue] : 1.0f;
 }
 
 -(void)setCompression:(NSTIFFCompression)compression factor:(float)factor {
-   NSUnimplementedMethod();
+   [self setProperty:@"NSImageCompressionMethod" withValue:[NSNumber numberWithInteger:compression]];
+   [self setProperty:NSImageCompressionFactor withValue:[NSNumber numberWithFloat:factor]];
 }
 
 -(BOOL)canBeCompressedUsing:(NSTIFFCompression)compression {
-   NSUnimplementedMethod();
-   return NO;
+   switch(compression){
+    case NSTIFFCompressionNone:
+    case NSTIFFCompressionPackBits:
+    case NSTIFFCompressionLZW:
+    case NSTIFFCompressionJPEG:
+     return YES;
+    default:
+     return NO;
+   }
 }
 
 -(NSData *)representationUsingType:(NSBitmapImageFileType)type properties:(NSDictionary *)properties {
@@ -638,10 +913,29 @@ NSString* NSImageCompressionFactor = @"NSImageCompressionFactor";
 -(CGImageRef)createCGImageIfNeeded {
    if(_cgImage!=NULL)
     return CGImageRetain(_cgImage);
-    
-   if(_isPlanar)
-    NSUnimplementedMethod();
-    
+
+   [self createBitmapIfNeeded];
+
+   if(_isPlanar){
+      int sampleBytes = (_bitsPerSample + 7) / 8;
+      int rowBytes = _pixelsWide * _samplesPerPixel * sampleBytes;
+      NSMutableData *interleaved = [NSMutableData dataWithLength:(NSUInteger)(rowBytes * _pixelsHigh)];
+      unsigned char *dst = [interleaved mutableBytes];
+      for(int y = 0; y < _pixelsHigh; y++){
+         for(int x = 0; x < _pixelsWide; x++){
+            for(int s = 0; s < _samplesPerPixel; s++){
+               const unsigned char *src = _bitmapPlanes[s] + _bytesPerRow * y + x * sampleBytes;
+               memcpy(dst + y * rowBytes + (x * _samplesPerPixel + s) * sampleBytes, src, (size_t)sampleBytes);
+            }
+         }
+      }
+      objc_setAssociatedObject(self, kPlanarCGDataKey, interleaved, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+      CGDataProviderRef provider = CGDataProviderCreateWithData(NULL, [interleaved bytes], [interleaved length], NULL);
+      CGImageRef image = CGImageCreate(_pixelsWide, _pixelsHigh, _bitsPerSample, _samplesPerPixel * _bitsPerSample, rowBytes, [self CGColorSpace], [self CGBitmapInfo], provider, NULL, NO, kCGRenderingIntentDefault);
+      CGDataProviderRelease(provider);
+      return image;
+   }
+
   CGDataProviderRef provider=CGDataProviderCreateWithData(NULL,_bitmapPlanes[0],_bytesPerRow*_pixelsHigh,NULL);
   
   CGImageRef image=CGImageCreate(_pixelsWide,_pixelsHigh,_bitsPerPixel/_samplesPerPixel,_bitsPerPixel,_bytesPerRow,[self CGColorSpace],

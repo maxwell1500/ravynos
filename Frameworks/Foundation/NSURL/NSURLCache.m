@@ -246,7 +246,22 @@ static NSURLCache *shared=nil;
 }
 
 -(void)removeAllCachedResponses {
-   NSUnimplementedMethod();
+   [_memoryCache removeAllObjects];
+   [_memoryAccess removeAllObjects];
+   _currentMemoryUsage=0;
+
+   [_diskCache removeAllObjects];
+   _currentDiskUsage=0;
+
+   if(_path!=nil){
+    NSFileManager *fm=[NSFileManager defaultManager];
+    NSArray *allFiles=[fm contentsOfDirectoryAtPath:_path error:NULL];
+    for(NSString *entry in allFiles){
+     NSString *fullPath=[_path stringByAppendingPathComponent:entry];
+     [fm removeItemAtPath:fullPath error:NULL];
+    }
+    [_diskCache writeToFile:[_path stringByAppendingPathComponent:@"cache"] atomically:YES];
+   }
 }
 
 -(void)removeCachedResponseForRequest:(NSURLRequest *)request {
