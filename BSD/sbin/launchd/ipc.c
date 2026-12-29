@@ -524,7 +524,9 @@ ipc_process_command(launch_data_t data, const char *cmd, void *context)
 	 * allowed only for real (plist-loaded, uid-0) launchd jobs: an
 	 * anonymous job is any userland process that talked to us, and a
 	 * job with a UserName must not be able to submit root work. */
-	bool allow_privileged_ops = (!ctx->j || (!job_is_anonymous(ctx->j) && job_get_uid(ctx->j) == 0));
+	// Anonymous console jobs default mach_uid to 0; caller euid identifies root.
+	bool allow_privileged_ops = (!ctx->j || (!job_is_anonymous(ctx->j) && job_get_uid(ctx->j) == 0) ||
+	    runtime_get_caller_creds()->euid == 0);
 #endif
 
 	if (ctx->resp)

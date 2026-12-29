@@ -123,6 +123,11 @@
       "comment": "launchd's hardcoded /bin/launchctl (BSD/sbin/launchd/core.c:7195)"
     },
     {
+      "path": "bin/ps",
+      "file": "work/ps_dyn",
+      "comment": "process table and PID visibility (BSD/bin/ps)"
+    },
+    {
       "path": "System/Library/LaunchDaemons/com.ravynos.ConsoleShell.json",
       "file": "../../SystemLibrary/LaunchDaemons/com.ravynos.ConsoleShell.json",
       "comment": "minimal console bring-up job; no closed Apple services"

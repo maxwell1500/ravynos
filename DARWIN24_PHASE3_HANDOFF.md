@@ -102,10 +102,93 @@ Phase 3.2 single-user boot-arg plumbing, Phase 3.3 maintenance console shell, an
   (`57 files, 72 tree entries`); normal boot produced `STDIN_IS_TTY`,
   `NORMAL_SHELL_OK`, and `rc: complete` without a tty diagnostic;
   single-user produced `SINGLE_STDIN_IS_TTY` and `SINGLE_USER_OK`.
-- Remaining gaps: `launchctl list` remains limited by `Permission denied`
-  in single-user mode; WindowServer is still absent.
+- Historical Phase 3.5 gaps are superseded by the final verification below;
+  WindowServer is still absent.
+
+
+## Phase 3 exit verification (2026-12-29)
+
+
+- Diagnosis: `launchctl list` -> liblaunch `vproc_mig_ipc_request` (`GetJobs`) ->
+  launchd MIG demux records caller creds (`runtime.c` `launchd_mig_demux` /
+  `runtime_record_caller_creds`) -> `job_mig_ipc_request` -> `ipc_process_msg` ->
+  `ipc_process_command`; `job_mig_intran2` resolved the caller PID to an anonymous
+  job via `jobmgr_find_by_pid(..., true)`, and the old non-anonymous-uid0-only gate
+  returned `EACCES` at `ipc.c:630`. The fix allows recorded MIG caller `euid == 0`
+  while retaining the existing non-anonymous uid0 case.
+
+- Build commands (both exited 0):
+  `cd /Users/max/Projects/ravynos && tools/bootlab/build_launchd.sh`
+  `cd /Users/max/Projects/ravynos && tools/bootlab/build_dynutils.sh launchctl ps`
+  Observed: `work/launchd` 442,872 bytes; `work/launchctl_dyn` 35,592 bytes
+  (101 undefined symbols); `work/ps_dyn` 57,488 bytes (77 undefined symbols).
+- Image command:
+  `cd /Users/max/Projects/ravynos && tools/bootlab/run.sh mkimage`
+  Observed: `closure_check: PASS`; `verify OK: 58 files, 73 tree entries,
+  all content hashes match`.
+- Full regression command:
+  `cd /Users/max/Projects/ravynos && tools/bootlab/run.sh full`
+  Observed: harness exit 1 (no alive ticks), `panic/trap lines: 0`;
+  serial contains `rc: complete` and no `can't access tty`. The required
+  `run.sh full` was run; its serial log was later overwritten by the final normal
+  hook and preserved at `/tmp/ravyn_serial_full_runsh.log`.
+- Normal console command:
+  `cd /Users/max/Projects/ravynos && python3 tools/bootlab/boot.py --img tools/bootlab/work/boot.img --mode full --window 210 --command $'test -t 0 && echo STDIN_IS_TTY; /bin/launchctl list; echo LAUNCHCTL_RC=$?; /bin/ps -ax; echo PS_AX_RC=$?; echo NORMAL_SHELL_OK\n'`
+  Observed selected output:
+  ```
+  STDIN_IS_TTY
+  PID      Status   Label
+  10       0        0x7fe1c0c05f40.anonymous.launchctl
+  8        0        com.ravynos.ConsoleShell
+  7        0        com.ravynos.WindowServer
+  2        0        com.apple.launchctl.System
+  LAUNCHCTL_RC=0
+    1 ??         0:01.14 /sbin/launchd
+    2 ??         0:00.40 /bin/launchctl bootstrap -S System
+    7 ??         0:00.07 /sbin/launchd
+    8 ??         0:00.46 /bin/sh
+   11 ??         0:00.26 /bin/ps -ax
+  PS_AX_RC=0
+  NORMAL_SHELL_OK
+  ```
+- Single-user command:
+  `cd /Users/max/Projects/ravynos && python3 tools/bootlab/boot.py --img tools/bootlab/work/boot.img --mode single --command $'/bin/launchctl list; echo LAUNCHCTL_RC=$?; /bin/ps; echo PS_RC=$?; echo SINGLE_USER_OK\n'`
+  Observed selected output:
+  ```
+  PID      Status   Label
+  4        0        0x7fe41c405900.anonymous.sh
+  5        0        0x7fe41c405670.anonymous.launchctl
+  2        0        com.apple.launchctl.System
+  LAUNCHCTL_RC=0
+    4 ??         0:00.49 -sh
+    6 ??         0:00.30 /bin/ps
+  PS_RC=0
+  SINGLE_USER_OK
+  ```
+- Plain `ps` is tty-filtered (it showed only the shell/ps). The required PID 1 proof
+  used:
+  ```sh
+  cd /Users/max/Projects/ravynos && python3 tools/bootlab/boot.py --img tools/bootlab/work/boot.img --mode single --window 210 --command $'test -t 0 && echo SINGLE_STDIN_IS_TTY; /bin/launchctl list; echo LAUNCHCTL_RC=$?; /bin/ps -ax; echo PS_AX_RC=$?; echo SINGLE_USER_OK\n'
+  ```
+  ```text
+  PID      Status   Label
+  4        0        0x7fe52d405710.anonymous.sh
+  6        0        0x7fe52d405480.anonymous.launchctl
+  2        0        com.apple.launchctl.System
+  LAUNCHCTL_RC=0
+    1 ??         0:01.14 /sbin/launchd -s
+    2 ??         0:00.36 /bin/launchctl bootstrap -S System
+    4 ??         0:00.43 -sh
+    7 ??         0:00.27 /bin/ps -ax
+  PS_AX_RC=0
+  SINGLE_USER_OK
+  ```
+- Remaining gaps: WindowServer is still absent (`ret=2 (No such file or
+  directory)` in the minimal image); this is unrelated to launchctl/ps. QEMU's
+  TCG PCID/TSC-deadline feature warnings were emitted; no panic/trap lines were
+  observed. No commit or push was performed; unrelated dirty paths were left
+  untouched.
 
 ## Remaining / workspace
-- `launchctl list` remains limited by `Permission denied` in single-user mode;
-  the binary itself is no longer missing.
+- No known launchctl/ps gaps remain; WindowServer remains absent from the minimal image.
 - No commit or push was performed. Unrelated dirty paths were left untouched.

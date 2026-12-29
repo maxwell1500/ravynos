@@ -150,9 +150,9 @@ Goal: Apple launchd (Darwin 24 source) is PID 1; `boot-args -x`/`-s` semantics l
       definition) — this is the deliverable "single user mode".
 - [x] 3.4 Add `/etc/rc` real script (mount -a with fstab on FAT32 root, hostname,
       swap-none) executed by launchd rc job.
-- [ ] 3.5 `multiuser` path: minimal LaunchDaemons set that doesn't depend on closed
+- [x] 3.5 `multiuser` path: minimal LaunchDaemons set that doesn't depend on closed
       services (cron-class, log-stream placeholder), documented as a curated set.
-- [ ] **Exit:** boot with `-x` → passwordless root shell on serial console,
+- [x] **Exit:** boot with `-x` → passwordless root shell on serial console,
       `launchd` visible as pid 1 (`ps` via Phase 2 shell). Boot without `-x` →
       curated multi-user to the same shell prompt.
 

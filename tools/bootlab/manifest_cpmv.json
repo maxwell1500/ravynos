@@ -359,6 +359,11 @@
       "comment": "launchd's hardcoded /bin/launchctl (BSD/sbin/launchd/core.c:7195)"
     },
     {
+      "path": "bin/ps",
+      "file": "work/ps_dyn",
+      "comment": "process table and PID visibility (BSD/bin/ps)"
+    },
+    {
       "path": "usr/lib/libjansson.dylib",
       "file": "../../Developer/ravynOS.sdk/usr/lib/libjansson.dylib",
       "comment": "libjansson required by launchctl's LC_LOAD_DYLIB"
