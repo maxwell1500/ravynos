@@ -1671,10 +1671,18 @@ def main():
             kern_src = provenance_scan.kernel_payload(HERE)
         except provenance_scan.ManifestSourceError:
             kern_src = None
+        try:
+            collection_src = provenance_scan.collection_payload(HERE)
+        except provenance_scan.ManifestSourceError:
+            collection_src = None
         if kern_src is not None:
             for sp, _ in staged:
                 if os.path.basename(sp) == "kernel.development":
                     prov_paths.append((sp, kern_src))
+        if collection_src is not None:
+            for sp, _ in staged:
+                if os.path.basename(sp) == "BootKernelExtensions.kc":
+                    prov_paths.append((sp, collection_src))
         try:
             uuids, nbytes, nfiles = provenance_scan.cached_host_uuid_set(
                 provenance_scan.DEFAULT_CACHE_DIR)

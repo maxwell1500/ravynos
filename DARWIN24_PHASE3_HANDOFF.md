@@ -233,3 +233,48 @@ Phase 3.2 single-user boot-arg plumbing, Phase 3.3 maintenance console shell, an
   ATA/AHCI controllers and Phase 4.2 general BOOTKC loading remain separate.
   WindowServer is still absent from the minimal image (`ret=2`), unrelated to
   AHCI. No commit or push; unrelated dirty paths were left untouched.
+
+## Phase 4.2 BOOTKC kext loading (2026-12-29)
+
+- `mkimage.py` now distinguishes the raw kernel from the BOOTKC collection:
+  `System/Library/Kernels/kernel.development` receives the stripped kernel,
+  while `System/Library/KernelCollections/BootKernelExtensions.kc` receives
+  `work/prelinked_kernel.development` (the plktool output with the kexts in
+  `__PRELINK_INFO`). `--collection` can override the collection explicitly.
+- `tools/efiloader/src/loader.c` boots from
+  `\System\Library\KernelCollections\BootKernelExtensions.kc` instead of the
+  standalone kernel. Provenance and closure checks now resolve the `.kc`
+  entry to the prelinked payload as well.
+- Verified on the rebuilt image:
+  ```sh
+  cd /Users/max/Projects/ravynos && tools/bootlab/build_applefree.sh
+  cd /Users/max/Projects/ravynos && tools/bootlab/run.sh full
+  cd /Users/max/Projects/ravynos && python3 tools/bootlab/boot.py --img tools/bootlab/work/boot.img --mode full --window 210 --command $'test -t 0 && echo STDIN_IS_TTY; /bin/launchctl list; echo LAUNCHCTL_RC=$?; /bin/ps -ax; echo PS_AX_RC=$?; echo NORMAL_SHELL_OK\n'
+  cd /Users/max/Projects/ravynos && python3 tools/bootlab/boot.py --img tools/bootlab/work/boot.img --mode single --window 210 --command $'test -t 0 && echo SINGLE_STDIN_IS_TTY; /bin/launchctl list; echo LAUNCHCTL_RC=$?; /bin/ps -ax; echo PS_AX_RC=$?; echo SINGLE_USER_OK\n'
+  ```
+- Image hashes in `work/boot.img.digests` prove the two payloads are distinct:
+  `BootKernelExtensions.kc` is 23,226,888 bytes / sha256
+  `d33d8906...a455c`, matching `work/prelinked_kernel.development`;
+  `Kernels/kernel.development` is 19,970,568 bytes / sha256
+  `13052fb7...bb8164`, matching `work/stripped_kernel.development`.
+- Serial evidence:
+  ```text
+  RL: opened kernel
+  RL: segs=12 base=0x00100000 top=0x01777000 entry=0x001a8000
+  RL: HANDOFF eax=0x01781000 target=0x001a8000
+  [kext] startup: prelinkInfo=57344 kexts=31
+  [kext] com.ravynos.driver.RavynAHCIPort started (0x0)
+  Got boot device = IOService:/ACPIPlatformExpert/pci/AppleI386PCI/pci8086,2922@1F,2/RavynAHCIPort/disk0@0/IOBlockStorageDriver/ATA QEMU HARDDISK Media/IOGUIDPartitionScheme/Untitled 1@1
+  BSD root: disk0s1, major 22, minor 1
+  root_device on / (msdos, local)
+  rc: complete
+  ```
+  The BOOTKC boot contains no `can't perform kext scan` or `no kext summary`
+  lines. Direct normal and single-user hooks both observed `STDIN_IS_TTY`,
+  `LAUNCHCTL_RC=0`, `PS_AX_RC=0`, and their success sentinels
+  (`NORMAL_SHELL_OK` / `SINGLE_USER_OK`), with zero panic/trap lines. The
+  harness exits `1` because it expects dynamic-image `alive tick` lines.
+- Remaining gaps: the collection is the classic prelinked-kernel format
+  (`MH_EXECUTE` with `__PRELINK_INFO`), not an `MH_FILESET` kextmap; the
+  prelinked path already supplies kext summaries, so no `kextd` or separate
+  kextmap is needed for this bring-up image.

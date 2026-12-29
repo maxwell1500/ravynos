@@ -71,13 +71,14 @@ driver run and any change in that signature is visible. Log:
 |---|---|
 | `run.sh build` | `kernel_build.py`: recompiles the boot-critical objects (via committed `templates/*.json` + build-tree `<obj>.o.json` clones), compiles `msdosfs` (`msdosfs_compile.sh`), relinks with the build tree's `.LDFLAGS`, strips → `work/new_kernel.development`, `work/stripped_kernel.development`. Requires one completed full xnu build tree (`RAVYN_BUILD_DIR`, default `/Users/max/Projects/build/DEVELOPMENT_X86_64`). |
 | `run.sh init` | `build_init.sh`: static no-libc PID1 (`init/init_static.c`) → `work/init` (banner + busy-spin tick loop). |
-| `run.sh mkimage [img]` | Runs `closure_gate.py` on the manifest it is about to build, then `mkimage.py`: builds a 512 MiB FAT32 image. **Default manifest `manifest_cpmv.json`** — pass `--manifest M` to override; the manifest is gated and built as one value, so they cannot diverge. Head (MBR+GPT+BPB+FSInfo+reserved) and tail (backup GPT) are verbatim golden bytes (`assets/template_{head,tail}.bin`), so firmware-visible geometry is bit-identical to the proven golden disk. Kernel payload: newest of `--kernel`, `work/stripped_kernel.development`, `assets/kernel.development`. Verifies by reopening the image and re-hashing every file. Default output `work/boot.img`. See "The build gate" below. |
+| `run.sh mkimage [img]` | Runs `closure_gate.py` on the manifest it is about to build, then `mkimage.py`: builds a 512 MiB FAT32 image. **Default manifest `manifest_cpmv.json`** — pass `--manifest M` to override; the manifest is gated and built as one value, so they cannot diverge. Head (MBR+GPT+BPB+FSInfo+reserved) and tail (backup GPT) are verbatim golden bytes (`assets/template_{head,tail}.bin`), so firmware-visible geometry is bit-identical to the proven golden disk. Raw kernel payload: newest of `--kernel`, `work/stripped_kernel.development`, `assets/kernel.development`. BOOTKC payload: `--collection` or `work/prelinked_kernel.development` (falling back to the raw kernel with a warning); `System/Library/KernelCollections/BootKernelExtensions.kc` gets the BOOTKC and `System/Library/Kernels/kernel.development` gets the raw kernel. Verifies by reopening the image and re-hashing every file. Default output `work/boot.img`. See "The build gate" below. |
 | `run.sh boot [mode]` | `boot.py`: QEMU q35 + OVMF (`-pflash` code from `/usr/local/share/qemu`, vars freshly copied from `assets/vars.fd` every run — stale vars fault at handoff). Waits for `Shell>`, types the canonical boot.efi command. Modes: `full` (shared CR3), `split` (`-s`), `fallback` (`-s -no_shared_cr3`). |
 | `run.sh dynamic` | `run_dynamic_gate.sh`: stages `init/init_exec_dynamic.c` as PID 1 via `manifest_dynamic.json`, boots, and returns 0 = `/bin/echo` reached `main()`, 1 = blocked (dyld/kernel fault, signature printed), 2 = harness problem (kernel never booted). |
 
-Kernel is installed at BOTH `System/Library/KernelCollections/BootKernelExtensions.kc`
-and `System/Library/Kernels/kernel.development` (boot.efi with
-`kcsuffix=development` loads the KC path).
+The image carries two distinct payloads: the plktool prelinked kernel with tree
+kexts at `System/Library/KernelCollections/BootKernelExtensions.kc`, and the
+stripped standalone kernel at `System/Library/Kernels/kernel.development`.
+The EFI loader opens the BOOTKC path.
 
 ## The build gate
 

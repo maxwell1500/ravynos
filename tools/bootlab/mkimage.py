@@ -16,6 +16,10 @@ entry is a manifest error and aborts the build).
 
 Kernel selection (newest wins):
   --kernel PATH  >  work/stripped_kernel.development  >  assets/kernel.development
+BOOTKC selection:
+  --collection PATH  >  work/prelinked_kernel.development  >  selected kernel
+Manifest entries under System/Library/KernelCollections/ get the BOOTKC;
+entries under System/Library/Kernels/ get the raw kernel.
 Init payload: work/init (build via build_init.sh), else assets/init if present.
 Dynamic-gate payload: work/init_exec (build via build_init_exec.sh), selected
 by the manifest's "init_exec" marker.
@@ -35,14 +39,28 @@ def newest_kernel(explicit):
     if explicit:
         cands.append(explicit)
     else:
-        cands += [os.path.join(HERE, "work", "prelinked_kernel.development"),
-                  os.path.join(HERE, "work", "stripped_kernel.development"),
+        cands += [os.path.join(HERE, "work", "stripped_kernel.development"),
                   os.path.join(HERE, "assets", "kernel.development")]
     cands = [c for c in cands if os.path.isfile(c)]
     if not cands:
         sys.exit("no kernel payload: pass --kernel, run kernel_build.py, "
                  "or extract assets (assets/kernel.development)")
     return max(cands, key=os.path.getmtime)
+
+def newest_collection(explicit, kernel_fallback):
+    cands = []
+    if explicit:
+        cands.append(explicit)
+    else:
+        cands += [os.path.join(HERE, "work", "prelinked_kernel.development")]
+    cands = [c for c in cands if os.path.isfile(c)]
+    if cands:
+        return max(cands, key=os.path.getmtime)
+    if explicit:
+        sys.exit("missing BOOTKC payload: %s" % explicit)
+    print("warning: work/prelinked_kernel.development missing; staging the "
+          "raw kernel as BOOTKC (run build-libraries.sh --kexts)")
+    return kernel_fallback
 
 def ensure_init():
     p = os.path.join(HERE, "work", "init")
@@ -67,7 +85,8 @@ def needs_init_exec(man):
 def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("out", nargs="?", default=os.path.join(HERE, "work", "boot.img"))
-    ap.add_argument("--kernel", help="explicit kernel payload path")
+    ap.add_argument("--kernel", help="explicit raw kernel payload path")
+    ap.add_argument("--collection", help="explicit BOOTKC payload path")
     ap.add_argument("--gpt-conform", action="store_true",
                     help="rewrite the golden GPT header to be UEFI-spec "
                          "conformant. DEFAULT OFF: as of 2026-09-28 this "
@@ -105,9 +124,12 @@ def main():
         fat32img.geometry_for_size(args.size_mib * 1024 * 1024)
 
     kern = newest_kernel(args.kernel)
+    collection = newest_collection(args.collection, kern)
     init = ensure_init_exec() if needs_init_exec(man) else ensure_init()
     print("manifest:       %s" % mpath)
     print("kernel payload: %s (%d bytes)" % (kern, os.path.getsize(kern)))
+    print("BOOTKC payload: %s (%d bytes)" %
+          (collection, os.path.getsize(collection)))
     print("init  payload:  %s (%d bytes)" % (init, os.path.getsize(init)))
 
     # ------------------------------------------------------------------
@@ -231,7 +253,9 @@ def main():
         elif "asset" in ent:
             add(ent["path"], read_asset(ent["asset"]))
         elif "kernel" in ent:
-            add(ent["path"], open(kern, "rb").read())
+            payload = (collection
+                       if "/KernelCollections/" in ent["path"] else kern)
+            add(ent["path"], open(payload, "rb").read())
         elif "init" in ent:
             add(ent["path"], open(init, "rb").read())
         elif "init_exec" in ent:

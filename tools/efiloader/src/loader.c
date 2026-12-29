@@ -28,7 +28,8 @@
  * The kernel is opened through the boot-services path, one call deep:
  * HandleProtocol(li->DeviceHandle, EFI_SIMPLE_FILE_SYSTEM_PROTOCOL) gives
  * the SimpleFS on the volume this image was loaded from, OpenVolume gives
- * the root directory, and RAVYN_KERNEL_PATH is opened from there.  There is
+ * the root directory, and RAVYN_KERNEL_PATH (the BOOTKC collection) is
+ * opened from there.  There is
  * no handle census, no LocateHandle sweep, and no direct IDE/ATA read.
  *
  * There is no firmware anomaly to work around on the OVMF build in
@@ -404,7 +405,7 @@ __attribute__((used)) static const char RL_BUILD_TAG[] =
 #endif
 
 #ifndef RAVYN_KERNEL_PATH
-#define RAVYN_KERNEL_PATH L"\\System\\Library\\Kernels\\kernel.development"
+#define RAVYN_KERNEL_PATH L"\\System\\Library\\KernelCollections\\BootKernelExtensions.kc"
 #endif
 
 /*
@@ -1664,9 +1665,8 @@ efi_main(EFI_HANDLE ImageHandle, EFI_SYSTEM_TABLE *ST)
 	if (st2 || !fs) { s_puts("RL: no SimpleFS\r\n"); return ERR(14); }
 	st2 = fs->OpenVolume((EFI_FILE_PROTOCOL *)fs, &root);
 	if (st2) { s_puts("RL: OpenVolume failed\r\n"); return (u64)st2; }
-	/* Only the kernel proper.  manifest.json also stages the same binary as
-	 * BootKernelExtensions.kc, and feeding that in would trip
-	 * assert(filetype == MH_FILESET) at i386_init.c:666. */
+	/* Boot from the BOOTKC collection: mkimage stages the plktool prelinked
+	 * kernel here and the raw kernel separately under Kernels/. */
 	st2 = root->Open(root, &kf, (u16 *)RAVYN_KERNEL_PATH,
 	    EFI_FILE_MODE_READ, 0);
 	if (st2) {

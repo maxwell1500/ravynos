@@ -1211,7 +1211,7 @@ elif [ "${1:-}" = "--kexts" ]; then
         fi
     done
     if [ $rc -eq 0 ] && [ -n "$PLKTOOL" ]; then
-        echo "=== creating prelinked kernel with $PLKTOOL ==="
+        echo "=== creating BOOTKC (prelinked kernel collection) with $PLKTOOL ==="
         KERNEL_SRC="$HERE/work/stripped_kernel.development"
         [ -f "$KERNEL_SRC" ] || KERNEL_SRC="$HERE/assets/kernel.development"
         PRELINK_OUT="$HERE/work/prelinked_kernel.development"

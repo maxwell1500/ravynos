@@ -165,10 +165,12 @@ design goals: HFS+, APFS, FAT, NTFS, ZFS) without Apple platform services.
       (`Kernel/Extensions/` — reference-era `AppleIntelPIIXATA`/IOATAFamily exist as
       APSL source in `_PROVENANCE`; port to current IOKit or write minimal
       AHCI kext). Retire `ahci_block.c` bdevsw as the only path.
-- [ ] 4.2 Kext loading path: build a BOOTKC (kernel collection) from tree kexts
-      (IOPCIFamily, IOKit family, AHCI, msdosfs/HFS+ kext), fix `no kext summary`
-      → kmalloc'd kext map (`can't perform kext scan`) via stock
-      `kextd`-less load path: `kextmap` from BOOTKC handled by xnu directly.
+- [x] 4.2 Kext loading path: build a BOOTKC (prelinked kernel collection) from
+      tree kexts (IOPCIFamily, IOKit family, AHCI, msdosfs/HFS+ kext), fix
+      `no kext summary` / `can't perform kext scan` via the stock `kextd`-less
+      path. `plktool` emits the kexts in `__PRELINK_INFO`; `mkimage.py` stages
+      that payload as `BootKernelExtensions.kc`, the EFI loader opens it, and
+      xnu's `readStartupExtensions()` starts the 31 prelinked kexts directly.
 - [ ] 4.3 HFS+ read-write (xnu's msdosfs sibling: AppleHFSPlus is not APSL —
       options: port `libhfs` from hfsplus-tools (open source) mounted via a FUSE-less
       in-kernel kext from the FreeBSD `msdosfs`/`hfs+` lineage — ravynOS ships

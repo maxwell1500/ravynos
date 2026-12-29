@@ -380,6 +380,14 @@ def kernel_payload(base_dir=HERE):
     return max(cands, key=os.path.getmtime)
 
 
+def collection_payload(base_dir=HERE):
+    """Mirror mkimage.newest_collection(): prelinked BOOTKC, else the kernel."""
+    p = os.path.join(base_dir, "work", "prelinked_kernel.development")
+    if os.path.isfile(p):
+        return p
+    return kernel_payload(base_dir)
+
+
 def manifest_sources(manifest_path):
     """[(staged_path, host_source)] for every staged Mach-O in a manifest.
 
@@ -432,7 +440,10 @@ def manifest_sources(manifest_path):
                                           "first)" % (which, p))
             out.append((ent["path"].lstrip("/"), p))
         elif "kernel" in ent:
-            out.append((ent["path"].lstrip("/"), kernel_payload(base_dir)))
+            src = (collection_payload(base_dir)
+                   if "/KernelCollections/" in ent["path"]
+                   else kernel_payload(base_dir))
+            out.append((ent["path"].lstrip("/"), src))
         else:
             # "text": an inline string.  No bytes, no provenance, nothing to
             # judge -- and nothing to fail to read either.
