@@ -1,0 +1,12 @@
+{
+  "Label": "com.ravynos.ConsoleShell",
+  "ProgramArguments": [
+    "/bin/sh"
+  ],
+  "StandardInPath": "/dev/console",
+  "StandardOutPath": "/dev/console",
+  "StandardErrorPath": "/dev/console",
+  "RunAtLoad": true,
+  "KeepAlive": false,
+  "ControllingTerminal": true
+}

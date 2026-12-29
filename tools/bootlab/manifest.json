@@ -117,6 +117,26 @@
       "file": "work/mount",
       "comment": "repo-built mount utility required by /etc/rc"
     },
+    {
+      "path": "bin/launchctl",
+      "file": "work/launchctl_dyn",
+      "comment": "launchd's hardcoded /bin/launchctl (BSD/sbin/launchd/core.c:7195)"
+    },
+    {
+      "path": "System/Library/LaunchDaemons/com.ravynos.ConsoleShell.json",
+      "file": "../../SystemLibrary/LaunchDaemons/com.ravynos.ConsoleShell.json",
+      "comment": "minimal console bring-up job; no closed Apple services"
+    },
+    {
+      "path": "usr/lib/libjansson.dylib",
+      "file": "../../Developer/ravynOS.sdk/usr/lib/libjansson.dylib",
+      "comment": "libjansson required by launchctl's LC_LOAD_DYLIB"
+    },
+    {
+      "path": "usr/lib/system/libutil.dylib",
+      "file": "../../Developer/ravynOS.sdk/usr/lib/libutil.dylib",
+      "comment": "dylib closure; repo-built, staged from the in-repo ravynOS SDK"
+    },
     { "path": "usr/lib/dyld",
       "file": "../../Libraries/dyld/dyld/dyld",
       "comment": "the source-built MH_DYLINKER (0 undefined, 0 binds).  NOT assets/usr/lib/dyld, which was a 988,088-byte DYLIB the kernel rejects with EXEC_EXIT_REASON_BAD_MACHO before dyld runs (BOOT-PLAN 15.6) and which is now quarantined." },
@@ -126,9 +146,9 @@
     { "path": "usr/lib/libedit.dylib",
       "file": "../../BSD/lib/libedit/libedit.dylib",
       "comment": "P1 addition: work/sh_dyn LC_LOAD_DYLIBs it" },
-    { "path": "usr/lib/system/libobjc.dylib",
+    { "path": "usr/lib/libobjc.dylib",
       "file": "../../Libraries/objc4/libobjc.A.dylib",
-      "comment": "reached only via LC_LOAD_UPWARD_DYLIB from libdispatch/libxpc/libsystem_trace, which name it by install name; those records say /usr/lib/system/libobjc.dylib, so no LC_LOAD_UPWARD_DYLIB can resolve to a differently-named file" },
+      "comment": "libdispatch/libxpc/libsystem_trace upward-link /usr/lib/libobjc.dylib (otool -L); stage at install-name path" },
     { "path": "usr/lib/system/libCrashReporterClient.dylib",
       "file": "../../Libraries/CrashReporterClient/libCrashReporterClient.dylib" },
     { "path": "usr/lib/system/libcompiler_rt.dylib",

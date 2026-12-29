@@ -608,6 +608,7 @@ struct job_s {
 		ondemand:1,
 		// man launchd.plist --> SessionCreate
 		session_create:1,
+		controlling_tty:1,
 		// man launchd.plist --> LowPriorityIO
 		low_pri_io:1,
 		// man launchd.plist --> InitGroups
@@ -2657,6 +2658,13 @@ job_import_bool(job_t j, const char *key, bool value)
 			}
 		}
 		found_key = true;
+		break;
+	case 'c':
+	case 'C':
+		if (strcasecmp(key, "ControllingTerminal") == 0) {
+			j->controlling_tty = value;
+			found_key = true;
+		}
 		break;
 	default:
 		break;
@@ -5529,13 +5537,35 @@ job_setup_attributes(job_t j)
 		umask(j->mask);
 	}
 
+	/*
+	 * We'd like to call setsid() unconditionally, but we have reason to
+	 * believe that prevents launchd from being able to send signals to
+	 * setuid children. ConsoleShell instead becomes a session leader so
+	 * its first console open can acquire the controlling terminal.
+	 */
+	int session_rc;
+	if (j->controlling_tty) {
+		session_rc = setsid();
+		(void)job_assumes_zero_p(j, session_rc);
+	} else if (getppid() != 1) {
+		session_rc = setpgid(0, 0);
+		(void)job_assumes_zero_p(j, session_rc);
+	} else {
+		session_rc = setsid();
+		(void)job_assumes_zero_p(j, session_rc);
+	}
+
 	if (j->stdin_fd) {
 		(void)job_assumes_zero_p(j, dup2(j->stdin_fd, STDIN_FILENO));
 	} else {
-		job_setup_fd(j, STDIN_FILENO, j->stdinpath, O_RDONLY|O_CREAT);
+		job_setup_fd(j, STDIN_FILENO, j->stdinpath,
+		    O_RDONLY|O_CREAT|(j->controlling_tty ? 0 : O_NOCTTY));
 	}
-	job_setup_fd(j, STDOUT_FILENO, j->stdoutpath, O_WRONLY|O_CREAT|O_APPEND);
-	job_setup_fd(j, STDERR_FILENO, j->stderrpath, O_WRONLY|O_CREAT|O_APPEND);
+	job_setup_fd(j, STDOUT_FILENO, j->stdoutpath, O_WRONLY|O_CREAT|O_APPEND|O_NOCTTY);
+	job_setup_fd(j, STDERR_FILENO, j->stderrpath, O_WRONLY|O_CREAT|O_APPEND|O_NOCTTY);
+	if (j->controlling_tty) {
+		(void)job_assumes_zero_p(j, ioctl(STDIN_FILENO, TIOCSCTTY, NULL));
+	}
 
 	jobmgr_setup_env_from_other_jobs(j->mgr);
 
@@ -5557,17 +5587,6 @@ job_setup_attributes(job_t j)
 		(void)job_assumes_zero_p(j, pthread_setschedparam(pthread_self(), SCHED_OTHER, &params));
 	}
 #endif
-
-	/*
-	 * We'd like to call setsid() unconditionally, but we have reason to
-	 * believe that prevents launchd from being able to send signals to
-	 * setuid children. We'll settle for process-groups.
-	 */
-	if (getppid() != 1) {
-		(void)job_assumes_zero_p(j, setpgid(0, 0));
-	} else {
-		(void)job_assumes_zero_p(j, setsid());
-	}
 }
 
 void
@@ -5579,7 +5598,7 @@ job_setup_fd(job_t j, int target_fd, const char *path, int flags)
 		return;
 	}
 
-	if ((fd = open(path, flags|O_NOCTTY, DEFFILEMODE)) == -1) {
+	if ((fd = open(path, flags, DEFFILEMODE)) == -1) {
 		job_log_error(j, LOG_WARNING, "open(\"%s\", ...)", path);
 		return;
 	}

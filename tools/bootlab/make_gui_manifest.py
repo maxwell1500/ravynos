@@ -1150,16 +1150,19 @@ def main():
     #    bootstrapper execs /bin/launchctl (BSD/sbin/launchd/core.c:7195), so the
     #    binary must sit at that exact path; launchctl's LC_LOAD_DYLIB requires
     #    libjansson, which is built into the repo SDK.
-    entries.append({
-        "path": "bin/launchctl",
-        "file": "work/launchctl_dyn",
-        "comment": "launchd's hardcoded /bin/launchctl (BSD/sbin/launchd/core.c:7195)",
-    })
-    entries.append({
-        "path": "usr/lib/libjansson.dylib",
-        "file": "../../Developer/ravynOS.sdk/usr/lib/libjansson.dylib",
-        "comment": "libjansson required by launchctl's LC_LOAD_DYLIB",
-    })
+    entry_paths = {e["path"] for e in entries}
+    if "bin/launchctl" not in entry_paths:
+        entries.append({
+            "path": "bin/launchctl",
+            "file": "work/launchctl_dyn",
+            "comment": "launchd's hardcoded /bin/launchctl (BSD/sbin/launchd/core.c:7195)"
+        })
+    if "usr/lib/libjansson.dylib" not in entry_paths:
+        entries.append({
+            "path": "usr/lib/libjansson.dylib",
+            "file": "../../Developer/ravynOS.sdk/usr/lib/libjansson.dylib",
+            "comment": "libjansson required by launchctl's LC_LOAD_DYLIB"
+        })
     # Every binary built with clang++ records /usr/lib/libc++.1.dylib, and so
     # does every imported macOS application.  Built by
     # tools/bootlab/make_libcxx_dylib.py from the SDK's libc++.a and

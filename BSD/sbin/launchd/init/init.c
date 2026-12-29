@@ -383,6 +383,7 @@ runcom(void)
 	char *argv[4];
 	struct termios term;
 	int vdisable;
+	siginfo_t si;
 
 	gettimeofday(&runcom_start_tv, NULL);
 	syslog(LOG_ERR, "launchd_fork()\n");
@@ -399,6 +400,10 @@ runcom(void)
 			syslog(LOG_ERR, "runcom_callback() ... ");
 			runcom_callback(NULL, NULL);
 			syslog(LOG_ERR, "done\n");
+		}
+		else if (waitid(P_PID, runcom_pid, &si, WEXITED | WNOWAIT) == 0) {
+			/* The child exited before its knote was attached. */
+			runcom_callback(NULL, NULL);
 		}
 		return;
 	}
@@ -454,13 +459,17 @@ runcom_callback(void *obj __attribute__((unused)), struct kevent *kev __attribut
 	struct timeval runcom_end_tv, runcom_total_tv;
 	double sec;
 
+	pid_t pid = __sync_lock_test_and_set(&runcom_pid, 0);
+	if (pid == 0)
+		return;
+
 	gettimeofday(&runcom_end_tv, NULL);
 	timersub(&runcom_end_tv, &runcom_start_tv, &runcom_total_tv);
 	sec = runcom_total_tv.tv_sec;
 	sec += (double)runcom_total_tv.tv_usec / (double)1000000;
 	syslog(LOG_INFO, "%s finished in: %.3f seconds", _PATH_RUNCOM, sec);
 
-	if (launchd_assumes(waitpid(runcom_pid, &status, 0) == runcom_pid)) {
+	if (launchd_assumes(waitpid(pid, &status, 0) == pid)) {
 		runcom_pid = 0;
 	} else {
 		syslog(LOG_ERR, "going to single user mode");

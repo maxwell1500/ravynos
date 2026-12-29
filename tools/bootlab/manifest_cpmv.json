@@ -99,9 +99,9 @@
   ],
   "files": [
     {
-      "path": "usr/lib/system/libobjc.dylib",
+      "path": "usr/lib/libobjc.dylib",
       "file": "../../Libraries/objc4/libobjc.A.dylib",
-      "comment": "closure member, reached only via LC_LOAD_UPWARD_DYLIB from libdispatch/libxpc/libsystem_trace; built by Libraries/objc4"
+      "comment": "libdispatch/libxpc/libsystem_trace upward-link /usr/lib/libobjc.dylib (otool -L); stage at install-name path"
     },
     {
       "path": "usr/lib/system/libCrashReporterClient.dylib",
@@ -354,6 +354,21 @@
       "comment": "repo-built mount utility required by /etc/rc"
     },
     {
+      "path": "bin/launchctl",
+      "file": "work/launchctl_dyn",
+      "comment": "launchd's hardcoded /bin/launchctl (BSD/sbin/launchd/core.c:7195)"
+    },
+    {
+      "path": "usr/lib/libjansson.dylib",
+      "file": "../../Developer/ravynOS.sdk/usr/lib/libjansson.dylib",
+      "comment": "libjansson required by launchctl's LC_LOAD_DYLIB"
+    },
+    {
+      "path": "usr/lib/system/libutil.dylib",
+      "file": "../../Developer/ravynOS.sdk/usr/lib/libutil.dylib",
+      "comment": "dylib closure; repo-built, staged from the in-repo ravynOS SDK"
+    },
+    {
       "path": "System/Library/CoreServices/WindowServer.app",
       "file": "work/WindowServer.app.tar.gz",
       "comment": "WindowServer app bundle built by CoreServices/WindowServer/Makefile; Mach-O 64-bit executable x86_64; staged as tar.gz archive"
@@ -362,6 +377,11 @@
       "path": "System/Library/LaunchDaemons/com.ravynos.WindowServer.json",
       "file": "work/com.ravynos.WindowServer.json",
       "comment": "WindowServer launchd job"
+    },
+    {
+      "path": "System/Library/LaunchDaemons/com.ravynos.ConsoleShell.json",
+      "file": "../../SystemLibrary/LaunchDaemons/com.ravynos.ConsoleShell.json",
+      "comment": "minimal console bring-up job; no closed Apple services"
     }
   ]
 }
