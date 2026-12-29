@@ -137,6 +137,9 @@ case "$cmd" in
   dynamic) exec ./run_dynamic_gate.sh "$@" ;;
   full)
     python3 kernel_build.py
+    # Relinking makes the stripped payload newer than an old prelink; regenerate
+    # it so mkimage cannot silently drop the kext-only AHCI path.
+    bash build-libraries.sh --kexts
     ./build_init.sh
     MAN="${RAVYN_MANIFEST:-$DEFAULT_MANIFEST}"
     # `full` takes no mkimage arguments -- boot.py below boots work/boot.img,

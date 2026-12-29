@@ -697,16 +697,13 @@ bsd_init(void)
 	/* Initialize the file systems. */
 	bsd_init_kprintf("calling vfsinit\n");
 	vfsinit();
-	extern int msdosfs_module_start(void *, void *);
-	extern int ahci_init(void);
-	extern void fb0_init(void);
-	extern void ps2mouse_init(void);
-	extern void ps2keyboard_init(void);
+extern int msdosfs_module_start(void *, void *);
+extern void fb0_init(void);
+extern void ps2mouse_init(void);
+extern void ps2keyboard_init(void);
 
-	bsd_init_kprintf("calling msdosfs_module_start\n");
-	msdosfs_module_start(NULL, NULL);
-	bsd_init_kprintf("calling ahci_init\n");
-	ahci_init();
+bsd_init_kprintf("calling msdosfs_module_start\n");
+msdosfs_module_start(NULL, NULL);
 
 	/*
 	 * /dev/fb0 -- the BSD framebuffer device, backed by the GOP
@@ -1148,16 +1145,6 @@ bsd_autoconf(void)
 static void
 setconf(void)
 {
-	extern dev_t ahci_get_rootdev(void);
-	dev_t ahci_root = ahci_get_rootdev();
-	if (ahci_root != NODEV) {
-		rootdev = ahci_root;
-		strlcpy(rootdevice, "disk0s1", sizeof(rootdevice));
-		mountroot = NULL;
-		printf("setconf: using AHCI rootdev disk0s1 (major %d, minor %d)\n",
-		    major(rootdev), minor(rootdev));
-		return;
-	}
 	u_int32_t       flags;
 	kern_return_t   err;
 

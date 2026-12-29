@@ -1231,18 +1231,13 @@ def main():
     kext_work_dir = os.path.join(HERE, "work", "Extensions")
     os.makedirs(kext_work_dir, exist_ok=True)
     kext_base = os.path.join(BUILD_SRC, "Kernel", "Extensions")
-    # Kexts that duplicate a driver the kernel already serves in-tree.  Loading
+    # Kexts that duplicate a driver the kernel still serves in-tree. Loading
     # both hands one device to two drivers: ApplePS2Controller re-initialises
-    # the i8042 that the kernel's ps2mouse/ps2kbd own (measured: pid 1 then dies
-    # in dyld, "Data/Stack execution not permitted ... protections were
-    # read-only"), and IOATAFamily/AppleIntelPIIXATA claim the IDE channel the
-    # kernel's ATA driver is serving.  Stage them only once reconciled.
-    # RavynAHCIPort is in the same class: the kernel's own AHCI driver
-    # (bsd/dev/i386/ahci_block.c) serves the boot volume, and the kext resets
-    # that controller during start, so launchd's Mach-O header is read back
-    # corrupted and pid 1 dies with EXIT_REASON_DECRYPT (namespace 2 0xb).
+    # the i8042 that the kernel's ps2mouse/ps2kbd own, and IOATAFamily/
+    # AppleIntelPIIXATA claim the IDE channel. RavynAHCIPort is staged because
+    # it now owns the AHCI controller and boot volume.
     kext_skip = {"ApplePS2Controller.kext", "IOATAFamily.kext",
-                 "AppleIntelPIIXATA.kext", "RavynAHCIPort.kext"}
+                 "AppleIntelPIIXATA.kext"}
     if os.path.isdir(kext_base):
         for root, dirs, files in os.walk(kext_base):
             for d in list(dirs):

@@ -192,3 +192,44 @@ Phase 3.2 single-user boot-arg plumbing, Phase 3.3 maintenance console shell, an
 ## Remaining / workspace
 - No known launchctl/ps gaps remain; WindowServer remains absent from the minimal image.
 - No commit or push was performed. Unrelated dirty paths were left untouched.
+
+## Phase 4.1 AHCI kext transition (2026-12-29)
+
+- Removed the built-in `ahci_block.c` compile/link inputs and `bsd_init.c`
+  controller/root shortcut; restored the msdosfs declaration. The default path
+  now uses the existing `RavynAHCIPort` IOKit kext exactly once.
+- Added `RavynAHCIPort` to the default kext build, prelink candidates, and GUI
+  manifest staging. `run.sh full` regenerates `--kexts` after kernel relink so
+  image selection cannot silently choose the stripped payload.
+- Verification commands used:
+  ```sh
+  cd /Users/max/Projects/ravynos && python3 tools/bootlab/kernel_build.py
+  cd /Users/max/Projects/ravynos && bash tools/bootlab/build-libraries.sh --kexts
+  cd /Users/max/Projects/ravynos && tools/bootlab/run.sh mkimage
+  cd /Users/max/Projects/ravynos && tools/bootlab/run.sh full
+  ```
+  `run.sh full` repeats the kernel/kext rebuild and then boots the image.
+- Image gate: `closure_check: PASS`; `verify OK: 58 files, 73 tree entries,
+  all content hashes match`.
+- Normal serial evidence:
+  ```text
+  [kext] com.ravynos.driver.RavynAHCIPort started (0x0)
+  Got boot device = IOService:/ACPIPlatformExpert/pci/AppleI386PCI/pci8086,2922@1F,2/RavynAHCIPort/disk0@0/IOBlockStorageDriver/ATA QEMU HARDDISK Media/IOGUIDPartitionScheme/Untitled 1@1
+  BSD root: disk0s1, major 22, minor 1
+  root_device on / (msdos, local)
+  rc: complete
+  ```
+- Direct normal hook observed `STDIN_IS_TTY`, `LAUNCHCTL_RC=0`,
+  `PS_AX_RC=0`, and `NORMAL_SHELL_OK`; harness exit `0`, with zero panic/trap
+  lines. Its final `alive tick` was a sentinel for the harness.
+- Required single-user command:
+  ```sh
+  cd /Users/max/Projects/ravynos && python3 tools/bootlab/boot.py --img tools/bootlab/work/boot.img --mode single --window 210 --command $'test -t 0 && echo SINGLE_STDIN_IS_TTY; /bin/launchctl list; echo LAUNCHCTL_RC=$?; /bin/ps -ax; echo PS_AX_RC=$?; echo SINGLE_USER_OK\n'
+  ```
+  Observed `SINGLE_STDIN_IS_TTY`, `LAUNCHCTL_RC=0`, `PS_AX_RC=0`, and
+  `SINGLE_USER_OK`. Harness exit `1` because it counts `alive tick` lines;
+  zero panic/trap lines were observed.
+- Remaining gaps: only QEMU q35 AHCI/root FAT32 was boot-tested; other
+  ATA/AHCI controllers and Phase 4.2 general BOOTKC loading remain separate.
+  WindowServer is still absent from the minimal image (`ret=2`), unrelated to
+  AHCI. No commit or push; unrelated dirty paths were left untouched.

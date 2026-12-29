@@ -161,7 +161,7 @@ Goal: Apple launchd (Darwin 24 source) is PID 1; `boot-args -x`/`-s` semantics l
 Goal: ravynOS holds the macOS folder-layout contract and real FS support (README
 design goals: HFS+, APFS, FAT, NTFS, ZFS) without Apple platform services.
 
-- [ ] 4.1 Move AHCI block driver from `bsd_init` hack to a real kext
+- [x] 4.1 Move AHCI block driver from `bsd_init` hack to a real kext
       (`Kernel/Extensions/` — reference-era `AppleIntelPIIXATA`/IOATAFamily exist as
       APSL source in `_PROVENANCE`; port to current IOKit or write minimal
       AHCI kext). Retire `ahci_block.c` bdevsw as the only path.

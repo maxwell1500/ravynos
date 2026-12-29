@@ -171,17 +171,11 @@ for rel in ["iokit/DEVELOPMENT/IOPlatformExpert.cpo.json",
     run(cmd["arguments"], cmd["directory"])
 
 # --------------------------------------------------------------- BSD clones
-# pthread_builtin.c and ahci_block.c are not in the stock build filelists,
-# so clone bsd_stubs.o.json and swap the source (ahci adds one -I).
+# pthread_builtin.c is not in the stock build filelists, so clone its
+# compile command and swap in the source/object.
 stubs = load_json(os.path.join(bsd_dev, "bsd_stubs.o.json"))
 compile_with(stubs, os.path.join(SRC, "bsd/pthread/pthread_builtin.c"),
              os.path.join(bsd_dev, "pthread_builtin.o"))
-args_ahci = list(stubs["arguments"])
-args_ahci[args_ahci.index(stubs["file"])] = os.path.join(SRC, "bsd/dev/i386/ahci_block.c")
-args_ahci[args_ahci.index("-o") + 1] = os.path.join(bsd_dev, "ahci_block.o")
-args_ahci.append("-I" + os.path.join(SRC, "osfmk"))
-print("Compiling ahci_block.c...", flush=True)
-run(args_ahci, stubs["directory"])
 
 # bsd/dev/fb0.c is likewise not in the stock filelists (the real bsd/conf/files
 # entry only takes effect on a full Makefile-driven build, which this script
@@ -366,7 +360,6 @@ full_cmd = ldflags.split() + [
     os.path.join(bsd_dev, "pthread_builtin.o"),
     os.path.join(bsd_dev, "pthread_kext_kern_support.o"),
     os.path.join(bsd_dev, "pthread_kext_kern_synch.o"),
-    os.path.join(bsd_dev, "ahci_block.o"),
     os.path.join(bsd_dev, "fb0.o"),
     os.path.join(bsd_dev, "ps2mouse.o"),
     os.path.join(bsd_dev, "ps2keyboard.o"),

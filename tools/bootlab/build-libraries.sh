@@ -1120,25 +1120,18 @@ elif [ "${1:-}" = "--kexts" ]; then
     KEXT_EXPLICIT=0
     [ ${#KEXT_DIRS[@]} -gt 0 ] && KEXT_EXPLICIT=1
     if [ ${#KEXT_DIRS[@]} -eq 0 ]; then
-        # ApplePS2Controller, IOATAFamily, AppleIntelPIIXATA and RavynAHCIPort
-        # are left out on purpose: each duplicates a driver the kernel already
-        # serves in-tree (ps2mouse/ps2kbd, and the in-kernel ATA/AHCI driver in
-        # bsd/dev/i386/ahci_block.c).  Loading both hands one device to two
-        # drivers -- measured: ApplePS2Controller corrupts launchd's first
-        # exec, and RavynAHCIPort resets the AHCI controller the kernel is
-        # reading the boot volume through, so launchd's Mach-O header comes
-        # back wrong and pid 1 exits with EXIT_REASON_DECRYPT (namespace 2,
-        # subcode 0xb).  Bisected 2026-10-30: min, +hfs, +IOStorageFamily and
-        # +IOHIDFamily all reach the desktop; +IOStorageFamily+RavynAHCIPort
-        # does not.  Stage either only once the kernel driver is retired.
+        # ApplePS2Controller, IOATAFamily and AppleIntelPIIXATA remain excluded:
+        # they duplicate in-kernel PS/2 or ATA drivers. RavynAHCIPort is included:
+        # it now owns the AHCI controller and boot volume.
         # IntelE1000 belongs here: mkimage.py ships the kext bundle into every
         # image, and a prelink built without it leaves en0 unattached, so the
         # guest boots with no route at all ("SIOCSIFADDR: Device not
         # configured", then "tcp: connect: Network is unreachable" in the
         # compat fixture) while the image still looks complete.
+
         KEXT_DIRS=(IOACPIFamily AppleAPIC IOPCIFamily AppleI386PCI IOStorageFamily \
                    IOUSBFamily RavynXHCIPort IOHIDFamily IOGraphics \
-                   AppleFileSystemDriver hfs IntelE1000)
+                   AppleFileSystemDriver hfs RavynAHCIPort IntelE1000)
         # corecrypto and pthread are not in the default set: neither builds
         # yet (pthread needs kern/smp.h, corecrypto fails in sha256.cc) and
         # nothing else declares a dependency on them.  Name them explicitly to
@@ -1240,12 +1233,9 @@ elif [ "${1:-}" = "--kexts" ]; then
         else
             KEXT_CANDIDATES=("$BUILD$ROOT"/Kernel/Extensions/*/*.kext)
         fi
-        # Bundles that must never enter a prelink, whatever is on disk: each
-        # duplicates a driver the kernel already serves and hands one device
-        # to two drivers.  The explicit-dirs list cannot cover the default glob,
-        # which is how RavynAHCIPort came back after being removed from
-        # KEXT_DIRS and killed pid 1 again.
-        KEXT_NEVER=" ApplePS2Controller.kext IOATAFamily.kext AppleIntelPIIXATA.kext RavynAHCIPort.kext "
+        # Bundles that duplicate a driver the kernel still serves in-tree.
+        # RavynAHCIPort is included: it owns the AHCI device.
+        KEXT_NEVER=" ApplePS2Controller.kext IOATAFamily.kext AppleIntelPIIXATA.kext "
         KEXT_FILTERED=()
         for kdir in "${KEXT_CANDIDATES[@]}"; do
             [ -d "$kdir" ] || continue
